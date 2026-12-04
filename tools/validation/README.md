@@ -167,3 +167,22 @@ On Ubuntu 24.04 with Mooncake non-CUDA 0.3.14, all eight transfers passed,
 four in each direction. The structured payload was 448 bytes in both
 directions. All payload wire digests matched and both sender and receiver
 pools were reclaimed on each peer.
+
+## Native Mooncake Store service
+
+This smoke test starts the Mooncake wheel's `mooncake_master` and two independent
+Store connector processes on loopback. It uses TCP with `P2PHANDSHAKE` and the
+same Ubuntu, Python, and wheel versions as above.
+
+```bash
+main=5dd51173a66893a415bfe8c22c389967420f8fd8
+git --git-dir=sources.git fetch --depth=1 https://github.com/vllm-project/vllm-omni.git "$main"
+mkdir -p store-main
+git --git-dir=sources.git archive "$main" vllm_omni/distributed/omni_connectors vllm_omni/data_entry_keys.py | tar -x -C store-main
+.venv/bin/python tools/validation/mooncake_native_store_check.py store-main .venv/bin/mooncake_master
+```
+
+The native client reported the key absent before publication. Two calls to the
+upstream connector's `get()` then returned identical 32,830-byte payloads and
+exact tensor values. This run covers the pinned upstream main revision. The
+cooperative deadline changes in #9616 remain outside this smoke test.
