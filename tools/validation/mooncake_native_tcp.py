@@ -5,6 +5,7 @@ import hashlib
 import importlib
 import json
 import multiprocessing
+import os
 import socket
 import sys
 import types
@@ -62,6 +63,8 @@ def configure(module, role, port):
         "memory_pool_device": "cpu",
         "buffer_ttl_seconds": 180,
     }
+    if (version := os.environ.get("OMNI_TEST_NATIVE_TCP_PROTO_VERSION")) is not None:
+        config["native_tcp_proto_version"] = int(version)
     # CPU-only PyTorch cannot allocate CUDA-pinned memory. Keep the real
     # connector pool and native register_memory call, using pageable DRAM.
     with patch.object(torch.Tensor, "pin_memory", lambda tensor: tensor):

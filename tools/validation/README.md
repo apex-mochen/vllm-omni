@@ -40,3 +40,23 @@ sha256sum base-threads.json candidate-threads.json
 In three waves, four sender threads publish four distinct tensor payloads each before a receiver begins pulling in reverse key order. Each revision transfers 48 payloads. All values, wire lengths, hashes, and fast-path flags match, and both 8 MiB pools are fully reclaimed after each wave. The JSON manifest SHA-256 is `a45c4a7556c002c58723746bcfc6d78c6bc66374b0fc07ae40da0044972642e3` on both revisions.
 
 After those waves a separate receiver tests teardown after one successful transfer. On both revisions, the probe sees `close()` enter `Context.term()` and wait while a live idle worker still holds its cached REQ socket. Once the owning worker closes the socket, `close()` returns. This shutdown observation is independent of the concurrent publication result.
+
+## Shutdown comparison for #9962
+
+The same probe observed the wait on upstream main at `5dd51173`. At #9962 head `90d3adb1`, the connector finished closing before the idle worker was released. Both revisions first completed the successful transfer and reclaimed both pools.
+
+```bash
+main=5dd51173a66893a415bfe8c22c389967420f8fd8
+review=90d3adb19b0371788f013115af16aa02234cab5b
+git --git-dir=sources.git fetch --depth=1 https://github.com/vllm-project/vllm-omni.git "$main"
+git --git-dir=sources.git fetch --depth=1 https://github.com/vllm-project/vllm-omni.git "$review"
+mkdir main review
+git --git-dir=sources.git archive "$main" vllm_omni/distributed/omni_connectors | tar -x -C main
+git --git-dir=sources.git archive "$review" vllm_omni/distributed/omni_connectors | tar -x -C review
+
+unset MC_TCP_PROTO OMNI_TEST_NATIVE_TCP_PROTO_VERSION
+.venv/bin/python tools/validation/mooncake_native_threads.py main main-threads.json blocked
+OMNI_TEST_NATIVE_TCP_PROTO_VERSION=2 .venv/bin/python tools/validation/mooncake_native_threads.py review review-threads.json returns
+```
+
+The comparison used Mooncake non-CUDA 0.3.14, whose [versioned SDK docs](https://github.com/kvcache-ai/Mooncake/blob/v0.3.14/docs/source/design/transfer-engine/index.md) describe the default acknowledged TCP transport. The #9962 run declares this capability on both endpoints. The shutdown check covers an idle cached socket after a completed transfer, with active transfers and RDMA outside its scope.

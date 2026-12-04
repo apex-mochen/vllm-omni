@@ -82,7 +82,7 @@ def check_sender_reclaimed(pipe):
     assert pipe.poll(15) and pipe.recv() == "reclaimed"
 
 
-def check_cross_thread_close(module, port, pipe):
+def check_cross_thread_close(module, port, pipe, expected):
     assert pipe.poll(15) and pipe.recv() == "ready"
     connector = configure(module, "receiver", port)
     entered_term = Event()
@@ -117,21 +117,23 @@ def check_cross_thread_close(module, port, pipe):
             close_job = threads.submit(connector.close)
             assert entered_term.wait(10), "close never reached native context termination"
             try:
-                close_job.result(timeout=0.5)
+                close_job.result(timeout=0.5 if expected == "blocked" else 5)
             except TimeoutError as error:
-                if close_job.done():
+                if close_job.done() or expected != "blocked":
                     raise error
                 print("BLOCKED: connector.close waited in Context.term with one idle worker socket", flush=True)
             else:
-                raise AssertionError("close returned while the idle worker still held its socket")
+                assert expected == "returns", "close returned while the idle worker still held its socket"
+                print("CLOSED: connector.close returned while the receiving worker was still alive", flush=True)
         finally:
             release_socket.set()
         recv_job.result(timeout=5)
         close_job.result(timeout=5)
-    print("RELEASED: connector.close finished after the owning worker closed its socket", flush=True)
+    if expected == "blocked":
+        print("RELEASED: connector.close finished after the owning worker closed its socket", flush=True)
 
 
-def receive(source, port, pipe):
+def receive(source, port, pipe, expected):
     module = load_connector(source)
     results = {}
     with closing(configure(module, "receiver", port)) as connector:
@@ -147,11 +149,12 @@ def receive(source, port, pipe):
             check_sender_reclaimed(pipe)
             results.update(fingerprints)
             print(f"PASS wave {wave}: {len(manifest)} transfers, both pools reclaimed", flush=True)
-    check_cross_thread_close(module, port, pipe)
+    check_cross_thread_close(module, port, pipe, expected)
     return results
 
 
-def main(source, output):
+def main(source, output, expected="blocked"):
+    assert expected in ("blocked", "returns")
     ctx = multiprocessing.get_context("spawn")
     with socket.socket() as sock:
         sock.bind((HOST, 0))
@@ -162,7 +165,7 @@ def main(source, output):
     send_pipe.close()
     try:
         with receive_pipe:
-            results = receive(source, port, receive_pipe)
+            results = receive(source, port, receive_pipe, expected)
     finally:
         worker.join(10)
         if worker.is_alive():
