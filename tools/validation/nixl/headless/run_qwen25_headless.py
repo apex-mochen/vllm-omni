@@ -115,6 +115,14 @@ def check_gpu(model, env, output):
         raise RuntimeError(
             f"Use the downloaded local snapshot directory ending in {MODEL_REVISION}"
         )
+    with (output / "strace-preflight.txt").open("w", encoding="utf-8") as log:
+        subprocess.run(
+            ["strace", "-e", "trace=connect", sys.executable, "-c", "pass"],
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            check=True,
+            timeout=15,
+        )
     for port in (API_PORT, MASTER_PORT, FIRST_NIXL_PORT, SECOND_NIXL_PORT):
         with socket.socket() as probe:
             probe.bind(("0.0.0.0", port))
@@ -179,23 +187,25 @@ def send_audio(output, timeout):
         data=json.dumps(payload).encode(),
         headers={"Content-Type": "application/json"},
     )
-    started = time.time()
+    info = {"status": None, "started_unix": time.time()}
     try:
-        with OPENER.open(request, timeout=timeout) as response:
-            status, raw_response = response.status, response.read()
-    except urllib.error.HTTPError as error:
-        status, raw_response = error.code, error.read()
-    finished = time.time()
+        try:
+            with OPENER.open(request, timeout=timeout) as response:
+                info["status"] = response.status
+                raw_response = response.read()
+        except urllib.error.HTTPError as error:
+            info["status"] = error.code
+            raw_response = error.read()
+    except OSError as error:
+        info["transport_error"] = f"{type(error).__name__}: {error}"
+        raise
+    finally:
+        info["finished_unix"] = time.time()
+        info["elapsed_s"] = info["finished_unix"] - info["started_unix"]
+        write_json(output / "http.json", info)
     (output / "response.json").write_bytes(raw_response)
-    info = {
-        "status": status,
-        "started_unix": started,
-        "finished_unix": finished,
-        "elapsed_s": finished - started,
-    }
-    write_json(output / "http.json", info)
-    if status != 200:
-        raise RuntimeError(f"Audio request returned HTTP {status}")
+    if info["status"] != 200:
+        raise RuntimeError(f"Audio request returned HTTP {info['status']}")
     parsed = json.loads(raw_response)
     raw = base64.b64decode(
         parsed["choices"][0]["message"]["audio"]["data"], validate=True
@@ -288,6 +298,8 @@ def run(source, output, model, commands, startup_timeout, request_timeout):
     }
     check_gpu(model, env, output)
     processes = []
+    info = None
+    http_record = output / "http.json"
     try:
         for stage, command in enumerate(commands):
             if stage == 2:
@@ -315,14 +327,17 @@ def run(source, output, model, commands, startup_timeout, request_timeout):
         wait_ready(processes, output / "stage0.log", startup_timeout)
         info = send_audio(output, request_timeout)
         assert_running(processes)
-        info.update(handshake(output, info["started_unix"], info["finished_unix"]))
-        write_json(output / "result.json", info)
-        if not info["address_verified"]:
-            raise RuntimeError(
-                "Audio completed without a matching receiver connect trace in its request window"
-            )
     finally:
         stop_groups(processes)
+        if http_record.exists():
+            if info is None:
+                info = json.loads(http_record.read_text(encoding="utf-8"))
+            info.update(handshake(output, info["started_unix"], info["finished_unix"]))
+            write_json(output / "result.json", info)
+    if not info["address_verified"]:
+        raise RuntimeError(
+            "Audio completed without a matching receiver connect trace in its request window"
+        )
 
 
 if __name__ == "__main__":

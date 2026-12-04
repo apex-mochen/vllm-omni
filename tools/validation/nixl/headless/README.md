@@ -25,7 +25,13 @@ Use fresh output paths each time. Omitting `--run` writes the deploy file and la
 ## Results
 
 - **`manifest.json` and `environment.txt`** record the tested source, config digest, dependency versions and visible GPU.
+- **`strace-preflight.txt`** records whether the environment can trace a child process before any model loads.
 - **`stage0.log` through `stage2.log` and `stage2.connect.*`** capture registration, the producer listener, and receiver connect system calls. The runner uses the first audio request after readiness and checks calls to the second NIXL port during that request's time window.
 - **`request.json`, `http.json`, `response.json`, `audio.wav`, and `result.json`** preserve the request, wire response and completed acceptance checks. Success requires HTTP 200, a nonempty PCM WAV, and a matching Code2Wav dial to the Talker listener during the request. If audio completes without a fresh observed dial in that window, the runner retains the result and reports the endpoint evidence as incomplete.
+
+For a request timeout, HTTP error, or invalid audio response, the runner exits
+with an error and still writes the request timing and bind/dial evidence to
+`result.json`. A matching address in a failed request records the endpoint
+observation. A successful run also produces the decoded WAV and its digest.
 
 This is a natural request with stage metadata handling enabled. Record any separate request-endpoint omission experiment separately from this run.
