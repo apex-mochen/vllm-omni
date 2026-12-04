@@ -22,7 +22,7 @@ import yaml
 
 REVISIONS = {
     "main": "5dd51173a66893a415bfe8c22c389967420f8fd8",
-    "pr": "79664dfd32f6078bf66b619cd01ae27dc3febc70",
+    "pr": "f50ff01eb0c235486b8c69f8f01880399e650b48",
 }
 MODEL = "Qwen/Qwen2.5-Omni-3B"
 MODEL_REVISION = "f75b40e3da2003cdd6e1829b1f420ca70797c34e"

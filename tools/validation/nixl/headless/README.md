@@ -10,7 +10,7 @@ Use Linux, a compatible vLLM-Omni GPU container or Python environment, `strace`,
 git clone --filter=blob:none https://github.com/vllm-project/vllm-omni.git omni-src
 git -C omni-src fetch origin refs/pull/10412/head
 git -C omni-src worktree add --detach ../omni-base 5dd51173a66893a415bfe8c22c389967420f8fd8
-git -C omni-src worktree add --detach ../omni-pr 79664dfd32f6078bf66b619cd01ae27dc3febc70
+git -C omni-src worktree add --detach ../omni-pr f50ff01eb0c235486b8c69f8f01880399e650b48
 
 runner=/path/to/validation/tools/validation/nixl/headless/run_qwen25_headless.py
 model=/path/to/snapshots/f75b40e3da2003cdd6e1829b1f420ca70797c34e
