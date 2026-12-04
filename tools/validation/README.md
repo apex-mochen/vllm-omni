@@ -121,3 +121,49 @@ OMNI_TEST_NATIVE_TCP_PROTO_VERSION=2 .venv/bin/python tools/validation/mooncake_
 ```
 
 The comparison used Mooncake non-CUDA 0.3.14, whose [versioned SDK docs](https://github.com/kvcache-ai/Mooncake/blob/v0.3.14/docs/source/design/transfer-engine/index.md) describe the default acknowledged TCP transport. The #9962 run declares this capability on both endpoints. The shutdown check covers an idle cached socket after a completed transfer, with active transfers and RDMA outside its scope.
+
+## Mixed deployment with #10023
+
+This replay puts #10024's production change on upstream `5dd51173` and
+adds only #10023's two production files to the second peer. Both peers
+publish and consume over native Mooncake TCP. The script checks a noncontiguous
+tensor inside an `OmniPayloadStruct`, a NumPy array, a PIL image, and legacy
+bytearray and memoryview inputs. Both default pipelines run without any custom
+codec registrations. It compares wire lengths and digests, confirms that the
+decoded values match, and checks registered pool reclamation on all connectors.
+
+Run with the same Linux packages and environment as the first replay.
+
+```bash
+seed=5dd51173a66893a415bfe8c22c389967420f8fd8
+buffer_base=03720b2dfc3af0b5f3f1dc4402a1dc3b9d9e7ec5
+buffer_head=572cf1095fe2aa7b16d032c393da73e2617f7e41
+codec_base=b6d3f8e72e51dd0fff0a8ef9f7cfb448b85ac6cc
+codec_head=faaee98ae8c3afb891436c8ddf2bce1943df66fa
+connector=vllm_omni/distributed/omni_connectors
+
+git --git-dir=sources.git fetch --depth=1 https://github.com/vllm-project/vllm-omni.git "$seed" "$buffer_base" "$codec_base"
+git --git-dir=sources.git fetch --depth=1 https://github.com/apex-mochen/vllm-omni.git "$buffer_head" "$codec_head"
+scratch=$(mktemp -d)
+mkdir buffer-overlay codec-overlay
+(
+    export GIT_INDEX_FILE="$scratch/index"
+    git --git-dir=sources.git read-tree "$seed"
+    git --git-dir=sources.git diff --binary "$buffer_base" "$buffer_head" -- \
+        "$connector/connectors/mooncake_transfer_engine_connector.py" | git --git-dir=sources.git apply --cached --3way
+    buffer=$(git --git-dir=sources.git write-tree)
+    git --git-dir=sources.git diff --binary "$codec_base" "$codec_head" -- \
+        "$connector/utils/codec_registry.py" "$connector/utils/serialization.py" | git --git-dir=sources.git apply --cached --3way
+    both=$(git --git-dir=sources.git write-tree)
+    git --git-dir=sources.git archive "$buffer" "$connector" vllm_omni/data_entry_keys.py | tar -x -C buffer-overlay
+    git --git-dir=sources.git archive "$both" "$connector" vllm_omni/data_entry_keys.py | tar -x -C codec-overlay
+)
+.venv/bin/python tools/validation/mooncake_native_codec_mix.py buffer-overlay codec-overlay
+```
+
+The archived overlay trees are `bb471daab3c0cf3a832beaaa0a2d2f72702825d6`
+and `6e4c78e5161f4a6399d4ae1c61e7b5d0ea832a07`.
+On Ubuntu 24.04 with Mooncake non-CUDA 0.3.14, all eight transfers passed,
+four in each direction. The structured payload was 448 bytes in both
+directions. All payload wire digests matched and both sender and receiver
+pools were reclaimed on each peer.
