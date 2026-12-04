@@ -128,3 +128,27 @@ one reply until the receiver's configured metadata receive timeout expires.
 The receiver closes that socket and uses a new socket to read the next tensor
 at the same endpoint. The probe uses real ZeroMQ TCP sockets and native NIXL
 CPU transfers and checks the returned tensor values and sender reclamation.
+
+## Scalar port ownership across worker coordinates
+
+This Linux probe uses the upstream resolver and native NIXL/ZeroMQ
+listeners on one local interface. It supplies the rank values passed by the
+worker path for two coordinates in a TP=1, PP=2 replica. Both coordinates
+have TP-local rank zero. The probe also binds a control connector at TP rank
+one to verify that the ordinary TP stride selects a different listener.
+
+```bash
+main=10554d6285e270ada19e17712db25cb0d8ac6fd8
+git --git-dir=sources.git fetch --depth=1 https://github.com/vllm-project/vllm-omni.git "$main"
+mkdir -p nixl-port-main
+git --git-dir=sources.git archive "$main" vllm_omni/distributed/omni_connectors | tar -x -C nixl-port-main
+.venv/bin/python tools/validation/nixl/nixl_native_port_ownership.py nixl-port-main
+```
+
+The probe supplies the worker coordinates and starts the connector instances
+directly. Model workers, distributed ranks, and model execution are outside the
+replay.
+
+Both PP coordinates resolved to TCP port 54405 in the recorded run. The first
+listener bound successfully and the second returned `EADDRINUSE`. The
+distinct-TP control bound port 54421 on the same interface.
