@@ -1,0 +1,37 @@
+# Native CPU NIXL replay for vLLM-Omni #10412
+
+The replay runs three connector processes with native NIXL 1.5.2, UCX TCP, ZeroMQ, and PyTorch CPU tensors. Stage 1 verifies the incoming tensor before transforming it and forwarding it to stage 2. The replay checks payload equality, sink address selection, and sender ownership after acknowledgement. It exercises an advertised endpoint, a deliberately omitted request endpoint, and an explicit sender configuration. It does not load a model or use GPU memory.
+
+Use Ubuntu 24.04 x86-64 and Python 3.12. The harness executes the upstream Stage connector configuration builder and the vLLM NIXL adapter with a minimal local package bootstrap. It does not replace the native agent.
+
+```bash
+sudo apt-get update
+sudo apt-get install -y python3-venv ibverbs-providers libibverbs1 libnuma1 curl git
+python3 -m venv .venv
+.venv/bin/python -m pip install 'torch==2.6.0+cpu' --index-url https://download.pytorch.org/whl/cpu
+.venv/bin/python -m pip install 'msgspec==0.19.0' 'numpy==2.2.6' 'Pillow==11.3.0' 'pyzmq==26.4.0'
+.venv/bin/python -m pip install --no-deps 'nixl==1.5.2' 'nixl-cu12==1.5.2'
+
+adapter=62d4bc3c7e33b1b6c906e233e6af2d3506c482ca
+curl -fsSL "https://raw.githubusercontent.com/vllm-project/vllm/$adapter/vllm/distributed/nixl_utils.py" \
+  -o tools/validation/nixl/upstream-nixl_utils.py
+echo '95ca34edd0006d2914e170cddadcc793b1c58eda462f20b76432cf9800fd2f86  tools/validation/nixl/upstream-nixl_utils.py' | sha256sum -c -
+
+git init --bare sources.git
+base=5dd51173a66893a415bfe8c22c389967420f8fd8
+overlay=b0bcdf6ded258943789e6ac9029612c7cb81785f
+pr_head=79664dfd32f6078bf66b619cd01ae27dc3febc70
+git --git-dir=sources.git fetch --depth=1 https://github.com/vllm-project/vllm-omni.git "$base"
+git --git-dir=sources.git fetch --depth=1 https://github.com/apex-mochen/vllm-omni.git "$overlay" "$pr_head"
+mkdir nixl-base nixl-overlay nixl-head
+paths=(vllm_omni/distributed/omni_connectors vllm_omni/engine/stage_init_utils.py)
+git --git-dir=sources.git archive "$base" "${paths[@]}" | tar -x -C nixl-base
+git --git-dir=sources.git archive "$overlay" "${paths[@]}" | tar -x -C nixl-overlay
+git --git-dir=sources.git archive "$pr_head" "${paths[@]}" | tar -x -C nixl-head
+
+export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 UCX_TLS=tcp,self UCX_RCACHE_MAX_UNRELEASED=1024
+runner=tools/validation/nixl/nixl_native_relay.py
+.venv/bin/python "$runner" nixl-base baseline
+.venv/bin/python "$runner" nixl-overlay patched
+.venv/bin/python "$runner" nixl-head patched
+```
