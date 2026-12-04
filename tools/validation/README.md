@@ -212,29 +212,40 @@ environment. For an 8 MiB registered pool, it publishes a structured value
 containing 16 MiB of bytes, confirms the put is rejected with the pool fully
 free, and verifies the next small publication. It records CPython bytearray
 backing capacity immediately after rejection, after the next put, and after
-close. These values measure the scratch buffer owned by the connector.
+close. The probe repeats the sequence with an unsupported field after the large
+bytes field so that encoding fails after it has grown the scratch buffer.
+These values measure the scratch buffer owned by the connector.
 
 The previous PR head retained 25,165,841 bytes after rejection and after
 the small put. The fixed revision reported 0 bytes after rejection and 20
 bytes after the small put. Both revisions and the upstream baseline produced
 the same 13-byte follow-up publication and SHA-256 digest.
 
+For the partial encoding failure, `093d0f6c` retained 25,165,841 bytes
+through the next successful put. On `0289a209` the corresponding values
+were 0 bytes immediately after rejection and 20 bytes after the small put.
+The follow-up publication again matched byte for byte. Both rejected inputs
+left the registered pool fully available and created no pending publication.
+
 ```bash
 fixed=093d0f6c7b79d2b798da0f4ea8b6149a2eebf94a
-git --git-dir=sources.git fetch --depth=1 https://github.com/apex-mochen/vllm-omni.git "$fixed"
-mkdir -p fixed
+partial_fix=0289a2097edb03a6ec54f73d9dff129d57265d80
+git --git-dir=sources.git fetch --depth=1 https://github.com/apex-mochen/vllm-omni.git "$fixed" "$partial_fix"
+mkdir -p fixed partial-fix
 git --git-dir=sources.git archive "$fixed" vllm_omni/distributed/omni_connectors | tar -x -C fixed
+git --git-dir=sources.git archive "$partial_fix" vllm_omni/distributed/omni_connectors | tar -x -C partial-fix
 probe=tools/validation/mooncake_native_put_bench.py
 .venv/bin/python "$probe" base base-oversize.json --oversize
 .venv/bin/python "$probe" candidate candidate-oversize.json --oversize
 .venv/bin/python "$probe" fixed fixed-oversize.json --oversize
+.venv/bin/python "$probe" partial-fix partial-fix-oversize.json --oversize
 ```
 
 ## Integration with #9962 deadline receive
 
 The connector blob at upstream `10554d6285e270ada19e17712db25cb0d8ac6fd8`
 matches the connector blob at both PR merge bases. Using that blob for a
-file-level three-way merge of `093d0f6c7b79d2b798da0f4ea8b6149a2eebf94a`
+file-level three-way merge of `0289a2097edb03a6ec54f73d9dff129d57265d80`
 and `90d3adb19b0371788f013115af16aa02234cab5b` reports four conflict hunks.
 The overlapping changes cover admission to `put()`, serialization, input
 buffer ownership, and shutdown.

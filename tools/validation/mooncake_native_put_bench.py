@@ -49,8 +49,10 @@ def scratch_capacity(connector):
     return scratch.__alloc__() if isinstance(scratch, bytearray) else None
 
 
-def oversized_publication(connector):
+def rejected_publication(connector, *, invalid):
     payload = {"data": b"z" * (2 * POOL_SIZE)}
+    if invalid:
+        payload["unsupported"] = object()
     key = "oversized"
     expected_failure = connector.put("0", "1", key, payload)
     assert expected_failure == (False, 0, None)
@@ -74,10 +76,13 @@ def main(source, output, oversize):
     connector = configure(module, "sender", port)
     if oversize:
         try:
-            report = oversized_publication(connector)
+            report = {
+                "oversized": rejected_publication(connector, invalid=False),
+                "partial_encoding": rejected_publication(connector, invalid=True),
+            }
         finally:
             connector.close()
-        report["scratch_capacity_bytes"].append(scratch_capacity(connector))
+        report["scratch_after_close_bytes"] = scratch_capacity(connector)
         write_report(output, report)
         return
     small_size = 64 * 1024
