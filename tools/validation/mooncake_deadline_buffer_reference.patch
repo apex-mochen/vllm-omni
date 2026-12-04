@@ -27,12 +27,17 @@
          try:
              src_addr = 0
              size = 0
-@@ -562,10 +564,11 @@
+@@ -562,10 +564,16 @@
              # This avoids the previous recursive put() pattern and keeps
              # _local_buffers writes atomic (single write, no override needed).
              if not isinstance(data, (torch.Tensor, bytes)):
 -                data = OmniSerializer.serialize(data)
 +                size = self._serde.serialize_into(data, self._encode_buffer)
++                if size > self.allocator.total_size:
++                    # This payload cannot fit even when the pool is empty.
++                    self._encode_buffer = bytearray()
++                    logger.error(f"Pool too small to put data size {size}")
++                    return False, 0, None
 +                data = memoryview(self._encode_buffer)[:size]
                  is_fast_path = False  # Receiver must deserialize
  
@@ -41,7 +46,7 @@
                  # Copy Path
                  # 1. Determine size
                  if isinstance(data, torch.Tensor):
-@@ -1259,6 +1262,7 @@
+@@ -1259,6 +1267,7 @@
                  logger.warning("Mooncake close deferred while operations may still own registered memory")
                  return
              self._closed = True

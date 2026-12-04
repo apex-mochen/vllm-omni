@@ -1,11 +1,11 @@
 """Measure public put on a registered CPU pool without timing transfer or cleanup."""
 
+import argparse
 import gc
 import hashlib
 import json
 import socket
 import statistics
-import sys
 import time
 from pathlib import Path
 
@@ -49,12 +49,37 @@ def scratch_capacity(connector):
     return scratch.__alloc__() if isinstance(scratch, bytearray) else None
 
 
-def main(source, output):
+def oversized_publication(connector):
+    payload = {"data": b"z" * (2 * POOL_SIZE)}
+    key = "oversized"
+    expected_failure = connector.put("0", "1", key, payload)
+    assert expected_failure == (False, 0, None)
+    assert not connector._local_buffers
+    assert connector.allocator.free_blocks == [(0, POOL_SIZE)]
+    after_rejection = scratch_capacity(connector)
+    wire = checked_publication(connector, "after-rejection", {"data": b"short"})
+    assert not connector._local_buffers
+    assert connector.allocator.free_blocks == [(0, POOL_SIZE)]
+    return {
+        "wire": wire,
+        "scratch_capacity_bytes": [after_rejection, scratch_capacity(connector)],
+    }
+
+
+def main(source, output, oversize):
     module = load_connector(source)
     with socket.socket() as sock:
         sock.bind((HOST, 0))
         port = sock.getsockname()[1]
     connector = configure(module, "sender", port)
+    if oversize:
+        try:
+            report = oversized_publication(connector)
+        finally:
+            connector.close()
+        report["scratch_capacity_bytes"].append(scratch_capacity(connector))
+        write_report(output, report)
+        return
     small_size = 64 * 1024
     large_size = 1024 * 1024
     cases = {
@@ -89,9 +114,19 @@ def main(source, output):
             scratch_capacity(connector),
         ],
     }
+
+    write_report(output, report)
+
+
+def write_report(output, report):
     Path(output).write_text(json.dumps(report, sort_keys=True) + "\n", encoding="utf-8")
     print(json.dumps(report, sort_keys=True), flush=True)
 
 
 if __name__ == "__main__":
-    main(*sys.argv[1:])
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("source")
+    parser.add_argument("output")
+    parser.add_argument("--oversize", action="store_true")
+    args = parser.parse_args()
+    main(args.source, args.output, args.oversize)
