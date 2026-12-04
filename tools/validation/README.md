@@ -61,6 +61,47 @@ original value of the pending key, and full reclamation of both pools.
 Both revisions produced the same sizes and tensor hashes. The JSON manifest
 SHA-256 was `bb871e444d509a53028c27ed898990451ec080d6be69c430ea0a58706ee645b5`.
 
+## Producer-side put cost
+
+Run on the same Linux host, with the base and candidate trees prepared above.
+Use a CPU ID allowed by the host's affinity mask:
+
+```bash
+bench=tools/validation/mooncake_native_put_bench.py
+cpu=0
+taskset -c "$cpu" .venv/bin/python "$bench" base base-1-put.json
+taskset -c "$cpu" .venv/bin/python "$bench" candidate candidate-1-put.json
+taskset -c "$cpu" .venv/bin/python "$bench" candidate candidate-2-put.json
+taskset -c "$cpu" .venv/bin/python "$bench" base base-2-put.json
+```
+
+Each process times only the public `put()` call. It publishes to a pool
+registered with the native TCP engine and reclaims each publication with
+`cleanup()` outside the measured interval. No receiver participates in this
+benchmark. The input is a dict containing bytes or a BF16 tensor at 64 KiB and
+1 MiB. Each of three rounds per process uses ten warmup puts and fifty samples
+per input. The report contains the round medians in microseconds, hashes of
+published wire bytes, and retained scratch capacity after a 4 MiB put, after a
+small put, and after closing the connector.
+
+On one Ubuntu 24.04 QEMU guest with CPU-only PyTorch 2.6.0 and native Mooncake
+0.3.14, four processes ran in base, candidate, candidate, base order. Each
+value below is the median of six round medians, followed by their range, in
+microseconds. The base processes varied substantially. These measurements
+describe the producer path in this VM.
+
+| Payload inside dict | Base `03720b2d` | Candidate `572cf109` |
+| --- | ---: | ---: |
+| 64 KiB bytes | 438 [338–487] | 320 [295–358] |
+| 64 KiB BF16 | 669 [543–914] | 592 [546–618] |
+| 1 MiB bytes | 946 [790–1233] | 783 [748–936] |
+| 1 MiB BF16 | 1272 [1034–1658] | 1004 [985–1141] |
+
+All four wire lengths and hashes matched in every process. The candidate
+retained 6,291,473 bytes of scratch capacity after the 4 MiB input and the small
+input, and reported zero after close. The scratch capacity is separate from the
+registered pool.
+
 ## Shutdown comparison for #9962
 
 The same probe observed the wait on upstream main at `5dd51173`. At #9962 head `90d3adb1`, the connector finished closing before the idle worker was released. Both revisions first completed the successful transfer and reclaimed both pools.
