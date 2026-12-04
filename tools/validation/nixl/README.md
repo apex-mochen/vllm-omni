@@ -111,3 +111,20 @@ registration is reclaimed and the claimed registration survives while shutdown
 is deferred. It then resumes the receiver and checks the exact tensor, the
 completion ACK, and the end of the background closer with zero producer
 registrations. It measures connector behavior on native CPU NIXL and UCX TCP.
+
+## Metadata request socket reuse after a miss
+
+Run against the source trees and environment above:
+
+```bash
+socket_probe=tools/validation/nixl/nixl_native_req_socket.py
+.venv/bin/python "$socket_probe" nixl-base
+.venv/bin/python "$socket_probe" nixl-stage-endpoint
+```
+
+After a normal metadata miss, the receiver keeps the same ZeroMQ request
+socket and uses it to read the next published tensor. The producer then gates
+one reply until the receiver's configured metadata receive timeout expires.
+The receiver closes that socket and uses a new socket to read the next tensor
+at the same endpoint. The probe uses real ZeroMQ TCP sockets and native NIXL
+CPU transfers and checks the returned tensor values and sender reclamation.
