@@ -1,16 +1,18 @@
 """Verify publication ownership and retry under native Mooncake TCP pool pressure."""
 
+import argparse
 import hashlib
 import json
 import multiprocessing
 import socket
-import sys
 from contextlib import closing
 from pathlib import Path
 
 import torch
 
 from mooncake_native_tcp import HOST, POOL_SIZE, configure, load_connector
+
+RAW = bytes(range(256)) * (6 * 1024 * 1024 // 256)
 
 
 def payload(marker):
@@ -97,18 +99,80 @@ def receive(source, port, pipe):
     return records
 
 
-def main(source, output):
+def send_for_receive_pressure(source, port, pipe):
+    module = load_connector(source)
+    with pipe, closing(configure(module, "sender", port)) as connector:
+        ok, size, metadata = connector.put("0", "1", "held", RAW)
+        assert ok and size == len(RAW) and metadata["is_fast_path"]
+        pipe.send(metadata)
+        wait_for(pipe, "holding receive buffer")
+        assert not pending_keys(connector)
+
+        pending = put(connector, "retry", 30)
+        pending_key = connector._make_key("retry", "0", "1")
+        with connector._local_buffers_lock:
+            original = connector._local_buffers[pending_key]
+        before = list(connector.allocator.free_blocks)
+        pipe.send(pending)
+        wait_for(pipe, "receiver pool exhausted")
+        assert pending_keys(connector) == {pending_key}
+        assert connector.allocator.free_blocks == before
+        with connector._local_buffers_lock:
+            assert connector._local_buffers[pending_key] is original
+        pipe.send("original publication retained")
+
+        wait_for(pipe, "retry received")
+        assert not pending_keys(connector)
+        assert connector.allocator.free_blocks == [(0, POOL_SIZE)]
+        pipe.send("sender reclaimed")
+
+
+def receive_under_pressure(source, port, pipe):
+    module = load_connector(source)
+    with closing(configure(module, "receiver", port)) as connector:
+        assert pipe.poll(45)
+        result = connector.get("0", "1", "held", pipe.recv())
+        assert result is not None
+        held, size = result
+        assert isinstance(held, module.ManagedBuffer) and size == len(RAW)
+        try:
+            assert held.to_bytes() == RAW
+            before = list(connector.allocator.free_blocks)
+            assert before == [(len(RAW), POOL_SIZE - len(RAW))]
+            pipe.send("holding receive buffer")
+            assert pipe.poll(45)
+            metadata = pipe.recv()
+            assert connector.get("0", "1", "retry", metadata) is None
+            assert connector.allocator.free_blocks == before
+            assert held.to_bytes() == RAW
+            pipe.send("receiver pool exhausted")
+            wait_for(pipe, "original publication retained")
+        finally:
+            held.release()
+        assert connector.allocator.free_blocks == [(0, POOL_SIZE)]
+        record = read(connector, "retry", 30, metadata["data_size"], None)
+        pipe.send("retry received")
+        wait_for(pipe, "sender reclaimed")
+        return {
+            "held": {"size": size, "sha256": hashlib.sha256(RAW).hexdigest()},
+            "retry": record,
+        }
+
+
+def main(source, output, receive_pressure):
     ctx = multiprocessing.get_context("spawn")
     with socket.socket() as listener:
         listener.bind((HOST, 0))
         port = listener.getsockname()[1]
     receiver, sender = ctx.Pipe()
-    process = ctx.Process(target=send, args=(source, port, sender))
+    produce = send_for_receive_pressure if receive_pressure else send
+    consume = receive_under_pressure if receive_pressure else receive
+    process = ctx.Process(target=produce, args=(source, port, sender))
     process.start()
     sender.close()
     try:
         with receiver:
-            records = receive(source, port, receiver)
+            records = consume(source, port, receiver)
     finally:
         process.join(10)
         if process.is_alive():
@@ -118,11 +182,22 @@ def main(source, output):
     Path(output).write_text(
         json.dumps(records, sort_keys=True, indent=2) + "\n", encoding="utf-8"
     )
-    print(
-        "POOL_PRESSURE_PASSED: two rejections, three exact transfers, both pools reclaimed",
-        flush=True,
-    )
+    if receive_pressure:
+        print(
+            "RECEIVE_POOL_PRESSURE_PASSED: held bytes intact, original publication retried, both pools reclaimed",
+            flush=True,
+        )
+    else:
+        print(
+            "POOL_PRESSURE_PASSED: two rejections, three exact transfers, both pools reclaimed",
+            flush=True,
+        )
 
 
 if __name__ == "__main__":
-    main(*sys.argv[1:])
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("source")
+    parser.add_argument("output")
+    parser.add_argument("--receive-pressure", action="store_true")
+    args = parser.parse_args()
+    main(args.source, args.output, args.receive_pressure)

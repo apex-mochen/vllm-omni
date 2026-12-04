@@ -26,6 +26,24 @@ export MC_FORCE_TCP=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
 diff -u base.json candidate.json
 ```
 
+## Receive pool exhaustion and retry
+
+Run from the same directory and environment:
+
+```bash
+probe=tools/validation/mooncake_native_pool_pressure.py
+.venv/bin/python "$probe" base base-receive-pressure.json --receive-pressure
+.venv/bin/python "$probe" candidate candidate-receive-pressure.json --receive-pressure
+diff -u base-receive-pressure.json candidate-receive-pressure.json
+```
+
+The receiver holds a 6 MiB raw `ManagedBuffer` in its 8 MiB pool while the
+sender publishes a structured payload containing a 3 MiB tensor. The receive
+attempt returns no result while the pool is exhausted, leaves the held buffer
+intact, and leaves the original publication allocated on the sender. After the
+caller releases the held buffer, the receiver looks up the same publication by
+key and reads its exact contents. Both pools end with their full capacity.
+
 ## Concurrent publication
 
 Run from the same directory and environment:
