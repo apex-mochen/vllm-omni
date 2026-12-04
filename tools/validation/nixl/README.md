@@ -50,6 +50,26 @@ for host in auto null padded-auto; do
 done
 ```
 
+The stage client also derives both request-scoped addresses in this separate run.
+The probe loads the stage client's address builder from the pinned source.
+The padded host case uses the native listener's address as the contact
+address. The automatic sender override case binds a concrete address and
+supplies a different contact address. The replay uses the resulting metadata
+for the advertised-endpoint case and also tries the no-metadata and
+explicit-address controls.
+
+```bash
+stage_endpoint_head=5a3b14e897d871a04cceecf820beebf5d8a481f5
+git --git-dir=sources.git fetch --depth=1 https://github.com/apex-mochen/vllm-omni.git "$stage_endpoint_head"
+mkdir nixl-stage-endpoint
+git --git-dir=sources.git archive "$stage_endpoint_head" "${paths[@]}" \
+  vllm_omni/engine/stage_engine_core_client.py | tar -x -C nixl-stage-endpoint
+for host in padded-auto sender-auto; do
+  NIXL_TEST_STAGE_ENDPOINTS=1 NIXL_TEST_HOST="$host" \
+    .venv/bin/python "$runner" nixl-stage-endpoint patched
+done
+```
+
 ## Producer cleanup with an outstanding claim
 
 After preparing the source trees and environment above, run:

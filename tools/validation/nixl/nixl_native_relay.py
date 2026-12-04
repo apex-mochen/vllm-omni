@@ -76,14 +76,19 @@ def load_stage_spec(root, config, init):
     return scope[node.name]
 
 
-def send_config(source, port_01, port_12):
+def stage_specs(source, port_01, port_12):
     root, config, init, _ = components(source)
+    host_case = os.environ.get("NIXL_TEST_HOST")
     case_config = {
-        "host": {"null": None, "padded-auto": " AUTO "}.get(os.environ.get("NIXL_TEST_HOST"), "auto"),
+        "host": {"null": None, "padded-auto": " AUTO ", "sender-auto": "127.0.0.1"}.get(
+            host_case, "auto"
+        ),
         "num_threads": 0,
         "metadata_query_timeout_ms": 2000,
         "transfer_timeout_s": 15,
     }
+    if host_case == "sender-auto":
+        case_config["sender_host"] = " AUTO "
     deploy = config.OmniTransferConfig(
         connectors={
             ("0", "1"): config.ConnectorSpec(
@@ -95,11 +100,81 @@ def send_config(source, port_01, port_12):
         }
     )
     builder = load_stage_spec(root, config, init)
-    specs = [config.ConnectorSpec(**builder(deploy, stage, True)) for stage in range(3)]
+    return init, [
+        config.ConnectorSpec(**builder(deploy, stage, True)) for stage in range(3)
+    ]
+
+
+def send_config(source, port_01, port_12):
+    init, specs = stage_specs(source, port_01, port_12)
     return [
         init.resolve_connector_spec(spec, stage_id=stage, role=spec.extra["role"]).extra
         for stage, spec in enumerate(specs)
     ]
+
+
+def advertised_endpoints(source, ports, listeners):
+    """Build request metadata using the exact source revision's stage client."""
+    init, specs = stage_specs(source, *ports)
+    namespace = {
+        "Any": Any,
+        "KV_TRANSFER_PORT_OFFSET": init.KV_TRANSFER_PORT_OFFSET,
+        "is_auto_host": importlib.import_module(
+            f"{PACKAGE}.utils.network"
+        ).is_auto_host,
+        "os": os,
+    }
+    path = Path(source) / "vllm_omni/engine/stage_engine_core_client.py"
+    owner = next(
+        node
+        for node in ast.parse(path.read_bytes()).body
+        if isinstance(node, ast.ClassDef) and node.name == "StageEngineCoreClientBase"
+    )
+    methods = {
+        "_build_payload_sender_info",
+        "_get_kv_connector_config",
+        "_resolve_sender_host_from_config",
+    }
+    client = ast.ClassDef(
+        name="Client",
+        bases=[],
+        keywords=[],
+        decorator_list=[],
+        type_params=[],
+        body=[
+            node
+            for node in owner.body
+            if isinstance(node, ast.FunctionDef) and node.name in methods
+        ],
+    )
+    assert len(client.body) == len(methods)
+    module = ast.fix_missing_locations(ast.Module(body=[client], type_ignores=[]))
+    exec(compile(module, str(path), "exec"), namespace)
+    metadata = []
+    for stage, listener in enumerate(listeners[:2]):
+        instance = namespace["Client"]()
+        instance.stage_id = stage
+        instance.replica_id = 0
+        contact = (
+            "127.0.0.2"
+            if os.environ.get("NIXL_TEST_HOST") == "sender-auto"
+            else listener["host"]
+        )
+        instance._resolve_contact_host = lambda contact=contact: contact
+        instance.vllm_config = SimpleNamespace(
+            model_config=SimpleNamespace(
+                stage_connector_config={
+                    "name": specs[stage].name,
+                    "extra": specs[stage].extra,
+                }
+            )
+        )
+        sender = instance._build_payload_sender_info()
+        assert sender == listener, (sender, listener)
+        metadata.append(
+            {"source_host": sender["host"], "source_port": sender["zmq_port"]}
+        )
+    return metadata
 
 
 def worker(source, stage, config, pipe):
@@ -204,6 +279,8 @@ def main(source, expect_missing):
             {"source_host": ep["host"], "source_port": ep["zmq_port"]}
             for ep in endpoints[:2]
         ]
+        if os.environ.get("NIXL_TEST_STAGE_ENDPOINTS") == "1":
+            metadata = advertised_endpoints(source, ports, endpoints)
         for mode in ("advertised", "missing", "configured"):
             key = "relay-" + mode
             assert request(pipes[0], "put", key)
