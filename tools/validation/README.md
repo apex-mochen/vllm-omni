@@ -41,6 +41,26 @@ In three waves, four sender threads publish four distinct tensor payloads each b
 
 After those waves a separate receiver tests teardown after one successful transfer. On both revisions, the probe sees `close()` enter `Context.term()` and wait while a live idle worker still holds its cached REQ socket. Once the owning worker closes the socket, `close()` returns. This shutdown observation is independent of the concurrent publication result.
 
+## Pool exhaustion and retry
+
+Run with the same base and candidate source trees and environment:
+
+```bash
+.venv/bin/python tools/validation/mooncake_native_pool_pressure.py base base-pressure.json
+.venv/bin/python tools/validation/mooncake_native_pool_pressure.py candidate candidate-pressure.json
+diff -u base-pressure.json candidate-pressure.json
+```
+
+Two structured payloads with 3 MiB tensors fit in the sender's 8 MiB registered
+pool. A third publication and an attempted replacement of a pending key both
+return a failure while capacity is exhausted. The missing key remains
+unavailable to the receiver, and the failed replacement leaves the original
+publication intact. Receiving the first payload frees enough capacity to retry
+the third. The probe verifies exact data for all three transfers, including the
+original value of the pending key, and full reclamation of both pools.
+Both revisions produced the same sizes and tensor hashes. The JSON manifest
+SHA-256 was `bb871e444d509a53028c27ed898990451ec080d6be69c430ea0a58706ee645b5`.
+
 ## Shutdown comparison for #9962
 
 The same probe observed the wait on upstream main at `5dd51173`. At #9962 head `90d3adb1`, the connector finished closing before the idle worker was released. Both revisions first completed the successful transfer and reclaimed both pools.
