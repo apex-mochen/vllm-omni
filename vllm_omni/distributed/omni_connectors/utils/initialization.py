@@ -12,9 +12,10 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from ..factory import OmniConnectorFactory
 from .config import TRANSFER_ENGINE_CONNECTOR_NAMES, ConnectorSpec, OmniTransferConfig
-from .env import expand_env_int
+from .env import AUTO_HOST_VALUES, expand_env_int
 from .local_rank import get_connector_local_rank
 from .logging import get_connector_logger
+from .network import resolve_local_host
 
 if TYPE_CHECKING:
     from ..connectors.base import OmniConnectorBase
@@ -44,6 +45,10 @@ REQUEST_FORWARDING_PORT_OFFSET = 0
 ORCHESTRATOR_PORT_OFFSET = 200
 
 ConnectorPurpose = Literal["request_forwarding", "kv_transfer", "orchestrator"]
+
+
+def _is_auto_host(value: object) -> bool:
+    return value is None or str(value).strip().lower() in AUTO_HOST_VALUES
 
 
 def compute_connector_zmq_port(
@@ -90,7 +95,7 @@ def resolve_connector_spec(
     local_rank: int = 0,
     replica_id: int = 0,
 ) -> ConnectorSpec:
-    """Copy and resolve a connector spec for one stage worker."""
+    """Resolve one stage worker; NIXL can infer the sender only for a same-host fallback."""
     extra = dict(spec.extra or {})
     extra["stage_id"] = stage_id
     if role is not None:
@@ -108,7 +113,14 @@ def resolve_connector_spec(
             replica_id=replica_id,
         )
     if role == "receiver":
-        extra.setdefault("sender_host", extra.get("host", "127.0.0.1"))
+        if spec.name == "NixlConnector":
+            sender_host = extra.get("sender_host")
+            if _is_auto_host(sender_host):
+                host = extra.get("host")
+                sender_host = resolve_local_host() if _is_auto_host(host) else host
+            extra["sender_host"] = sender_host
+        else:
+            extra.setdefault("sender_host", extra.get("host", "127.0.0.1"))
         extra.setdefault("sender_zmq_port", resolved_port)
         extra.pop("zmq_port", None)
         outgoing = extra.get("outgoing")

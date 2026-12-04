@@ -6,7 +6,6 @@ from __future__ import annotations
 import importlib
 import math
 import os
-import socket
 import sys
 import threading
 import time
@@ -20,6 +19,7 @@ import torch
 import zmq
 
 from ..utils.logging import get_connector_logger
+from ..utils.network import resolve_local_host
 from .base import OmniConnectorBase, PermanentTransferError
 
 logger = get_connector_logger(__name__)
@@ -839,16 +839,7 @@ class NixlConnector(OmniConnectorBase):
     @staticmethod
     def _get_local_ip() -> str:
         """Resolve the externally routable local address for the handshake bind."""
-        try:
-            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
-                probe.connect(("8.8.8.8", 80))
-                return probe.getsockname()[0]
-        except Exception:
-            try:
-                return socket.gethostbyname(socket.gethostname())
-            except Exception:
-                logger.warning("NixlConnector could not resolve a local IP; binding loopback")
-                return "127.0.0.1"
+        return resolve_local_host()
 
     def _wait_for_transfer(self, handle: int, request_id: str) -> None:
         deadline = time.monotonic() + self._transfer_timeout_s
