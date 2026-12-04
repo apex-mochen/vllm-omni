@@ -1,0 +1,157 @@
+{
+  "base": "03720b2dfc3af0b5f3f1dc4402a1dc3b9d9e7ec5",
+  "candidate": "0289a2097edb03a6ec54f73d9dff129d57265d80",
+  "environment": {
+    "guest": "Ubuntu 24.04 x86-64 on QEMU",
+    "pytorch": "2.6.0+cpu",
+    "mooncake": "0.3.14 non-CUDA, native TCP",
+    "affinity": 0
+  },
+  "warmups_per_round": 10,
+  "timed_puts_per_round": 50,
+  "rounds_per_process": 3,
+  "wire_size_and_sha256": {
+    "bytes_1MiB": [
+      1048587,
+      "72decdd7a7599b2c8ad6e48d5b5ecb50ea1c280433763ee825995d6bcc2baec2"
+    ],
+    "bytes_64KiB": [
+      65547,
+      "45251301f3b6b4b9e6482643ab388bab1f406eb527d88c81c976d3a32472d8ab"
+    ],
+    "tensor_1MiB": [
+      1048632,
+      "71acd903350751552ac0db724bd356e817a73a4e2ef5d7fe87b654fd70b4a328"
+    ],
+    "tensor_64KiB": [
+      65590,
+      "154cc8c5755272d9af9de76f3edcf7cfaf5e87cab7d5f31e076afea959a64a3a"
+    ]
+  },
+  "runs": [
+    {
+      "arm": "base",
+      "process": 1,
+      "put_median_us_by_round": {
+        "bytes_1MiB": [
+          738.681,
+          702.83,
+          727.281
+        ],
+        "bytes_64KiB": [
+          322.463,
+          336.014,
+          335.764
+        ],
+        "tensor_1MiB": [
+          973.541,
+          946.69,
+          996.342
+        ],
+        "tensor_64KiB": [
+          571.324,
+          510.322,
+          543.023
+        ]
+      },
+      "scratch_capacity_bytes": [
+        null,
+        null,
+        null
+      ]
+    },
+    {
+      "arm": "candidate",
+      "process": 1,
+      "put_median_us_by_round": {
+        "bytes_1MiB": [
+          717.46,
+          703.91,
+          684.159
+        ],
+        "bytes_64KiB": [
+          294.404,
+          280.054,
+          304.204
+        ],
+        "tensor_1MiB": [
+          887.663,
+          863.662,
+          898.763
+        ],
+        "tensor_64KiB": [
+          509.557,
+          491.207,
+          507.557
+        ]
+      },
+      "scratch_capacity_bytes": [
+        6291473,
+        6291473,
+        0
+      ]
+    },
+    {
+      "arm": "candidate",
+      "process": 2,
+      "put_median_us_by_round": {
+        "bytes_1MiB": [
+          687.353,
+          699.653,
+          691.353
+        ],
+        "bytes_64KiB": [
+          310.751,
+          294.402,
+          283.702
+        ],
+        "tensor_1MiB": [
+          893.754,
+          853.504,
+          890.454
+        ],
+        "tensor_64KiB": [
+          516.852,
+          495.803,
+          506.902
+        ]
+      },
+      "scratch_capacity_bytes": [
+        6291473,
+        6291473,
+        0
+      ]
+    },
+    {
+      "arm": "base",
+      "process": 2,
+      "put_median_us_by_round": {
+        "bytes_1MiB": [
+          818.814,
+          783.127,
+          889.304
+        ],
+        "bytes_64KiB": [
+          400.01,
+          351.972,
+          370.268
+        ],
+        "tensor_1MiB": [
+          1059.659,
+          1083.66,
+          1036.222
+        ],
+        "tensor_64KiB": [
+          630.157,
+          594.418,
+          707.744
+        ]
+      },
+      "scratch_capacity_bytes": [
+        null,
+        null,
+        null
+      ]
+    }
+  ]
+}

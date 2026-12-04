@@ -120,6 +120,30 @@ retained 6,291,473 bytes of scratch capacity after the 4 MiB input and the small
 input, and reported zero after close. The scratch capacity is separate from the
 registered pool.
 
+### Repetition on `0289a209`
+
+Repeat the same base/head/head/base order with the `partial-fix` checkout
+from [Oversized publication and scratch retention](#oversized-publication-and-scratch-retention)
+as the candidate. These are the median and range of six round medians per
+revision, in microseconds.
+
+| Payload inside dict | Base `03720b2d` | Candidate `0289a209` |
+| --- | ---: | ---: |
+| 64 KiB bytes | 344.0 [322.5–400.0] | 294.4 [280.1–310.8] |
+| 64 KiB BF16 | 582.9 [510.3–707.7] | 507.2 [491.2–516.9] |
+| 1 MiB bytes | 760.9 [702.8–889.3] | 695.5 [684.2–717.5] |
+| 1 MiB BF16 | 1016.3 [946.7–1083.7] | 889.1 [853.5–898.8] |
+
+The 1 MiB BF16 median was 12.5% lower in this producer-only run. The
+64 KiB BF16 and 1 MiB byte ranges overlap. All four wire sizes and SHA-256
+digests matched, and the candidate reported zero scratch capacity after
+close. [Per-run inputs and results](mooncake_put_0289a209.json)
+
+The same candidate also passed all 48 publications in the concurrent replay.
+Both pools were fully reclaimed after each wave. The wire manifest matched the
+earlier base and candidate results, with SHA-256
+`a45c4a7556c002c58723746bcfc6d78c6bc66374b0fc07ae40da0044972642e3`.
+
 ## Shutdown comparison for #9962
 
 The same probe observed the wait on upstream main at `5dd51173`. At #9962 head `90d3adb1`, the connector finished closing before the idle worker was released. Both revisions first completed the successful transfer and reclaimed both pools.
