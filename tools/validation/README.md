@@ -25,3 +25,18 @@ export MC_FORCE_TCP=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
 .venv/bin/python tools/validation/mooncake_native_tcp.py candidate candidate.json
 diff -u base.json candidate.json
 ```
+
+## Concurrent publication
+
+Run from the same directory and environment:
+
+```bash
+.venv/bin/python tools/validation/mooncake_native_threads.py base base-threads.json
+.venv/bin/python tools/validation/mooncake_native_threads.py candidate candidate-threads.json
+diff -u base-threads.json candidate-threads.json
+sha256sum base-threads.json candidate-threads.json
+```
+
+In three waves, four sender threads publish four distinct tensor payloads each before a receiver begins pulling in reverse key order. Each revision transfers 48 payloads. All values, wire lengths, hashes, and fast-path flags match, and both 8 MiB pools are fully reclaimed after each wave. The JSON manifest SHA-256 is `a45c4a7556c002c58723746bcfc6d78c6bc66374b0fc07ae40da0044972642e3` on both revisions.
+
+After those waves a separate receiver tests teardown after one successful transfer. On both revisions, the probe sees `close()` enter `Context.term()` and wait while a live idle worker still holds its cached REQ socket. Once the owning worker closes the socket, `close()` returns. This shutdown observation is independent of the concurrent publication result.
