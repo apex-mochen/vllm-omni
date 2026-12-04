@@ -1,0 +1,31 @@
+# Qwen2.5-Omni headless GPU acceptance for #10412
+
+This runner prepares the three-stage same-GPU topology from [#9357](https://github.com/vllm-project/vllm-omni/issues/9357), using NIXL on both edges of Thinker → Talker → Code2Wav. It pins [the PR revision](https://github.com/vllm-project/vllm-omni/pull/10412) and a common upstream comparison, and generates the same deploy config from each revision. The run captures the Talker listener, the Code2Wav TCP destination, a request ID, HTTP status, and a decoded WAV.
+
+## Run on an authorized GPU host
+
+Use Linux, a compatible vLLM-Omni GPU container or Python environment, `strace`, and the locally downloaded `Qwen/Qwen2.5-Omni-3B` snapshot `f75b40e3da2003cdd6e1829b1f420ca70797c34e`. The original report used an A100 40 GB or an H100 80 GB. Expose one GPU to all three child processes. Use the same image, GPU and model snapshot for both runs. The environment must provide the runtime dependencies for both revisions and allow `strace` on child processes. The script binds its HTTP API and master to loopback. The NIXL listeners use the selected local interface.
+
+```bash
+git clone --filter=blob:none https://github.com/vllm-project/vllm-omni.git omni-src
+git -C omni-src fetch origin refs/pull/10412/head
+git -C omni-src worktree add --detach ../omni-base 5dd51173a66893a415bfe8c22c389967420f8fd8
+git -C omni-src worktree add --detach ../omni-pr 79664dfd32f6078bf66b619cd01ae27dc3febc70
+
+runner=/path/to/validation/tools/validation/nixl/headless/run_qwen25_headless.py
+model=/path/to/snapshots/f75b40e3da2003cdd6e1829b1f420ca70797c34e
+export CUDA_VISIBLE_DEVICES=0
+
+python "$runner" --revision main --source omni-base --model "$model" --output base-run --run
+python "$runner" --revision pr --source omni-pr --model "$model" --output pr-run --run
+```
+
+Use fresh output paths each time. Omitting `--run` writes the deploy file and launch manifest for inspection, without starting the server or requiring model weights. Keep the two GPU runs sequential so memory allocation and the four expected listener ports are available for each arm. Dependencies can be installed once and reused across both arms because the runner selects source through `PYTHONPATH`.
+
+## Results
+
+- **`manifest.json` and `environment.txt`** record the tested source, config digest, dependency versions and visible GPU.
+- **`stage0.log` through `stage2.log` and `stage2.connect.*`** capture registration, the producer listener, and receiver connect system calls. The runner uses the first audio request after readiness and checks calls to the second NIXL port during that request's time window.
+- **`request.json`, `http.json`, `response.json`, `audio.wav`, and `result.json`** preserve the request, wire response and completed acceptance checks. Success requires HTTP 200, a nonempty PCM WAV, and a matching Code2Wav dial to the Talker listener during the request. If audio completes without a fresh observed dial in that window, the runner retains the result and reports the endpoint evidence as incomplete.
+
+This is a natural request with stage metadata handling enabled. Record any separate request-endpoint omission experiment separately from this run.
