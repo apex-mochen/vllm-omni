@@ -1,7 +1,7 @@
-"""Verify NIXL cleanup while a local receiver owns a source claim."""
+"""Verify NIXL cleanup and shutdown while a receiver owns a source claim."""
 
+import argparse
 import multiprocessing
-import sys
 from contextlib import closing
 
 import torch
@@ -29,7 +29,15 @@ def producer(source, config, pipe):
                 pipe.send(metadata)
             if action == "cleanup":
                 item.cleanup(value)
-            if action in ("cleanup", "state"):
+            if action == "close":
+                item.close()
+                assert item._close_thread is not None and item._close_thread.is_alive()
+                assert item._closing and not item._closed
+            if action == "wait_for_close":
+                item._close_thread.join(15)
+                assert not item._close_thread.is_alive()
+                assert item._closed and item._zmq_ctx is None
+            if action in ("cleanup", "state", "close", "wait_for_close"):
                 with item._state_lock:
                     claims = {
                         key: len(pending.claims)
@@ -71,7 +79,7 @@ def consumer(source, config, pipe, claimed=None, proceed=None):
             pipe.send("exact payload")
 
 
-def main(source):
+def main(source, shutdown):
     producer_config, _, receiver_config = send_config(source, *available_ports())
     receiver_config = {**receiver_config, "from_stage": 0, "stage_id": 1}
     ctx = multiprocessing.get_context("spawn")
@@ -79,11 +87,12 @@ def main(source):
     proceed = ctx.Event()
     pipes, processes = [], []
     try:
-        workers = (
+        workers = [
             (producer, producer_config, ()),
             (consumer, receiver_config, (claimed, proceed)),
-            (consumer, receiver_config, ()),
-        )
+        ]
+        if not shutdown:
+            workers.append((consumer, receiver_config, ()))
         for worker, config, options in workers:
             parent, child = ctx.Pipe()
             process = ctx.Process(target=worker, args=(source, config, child, *options))
@@ -91,38 +100,56 @@ def main(source):
             child.close()
             pipes.append(parent)
             processes.append(process)
-        sender, held_reader, other_reader = pipes
+        sender, held_reader, *other_readers = pipes
         address = result(sender)
         endpoint = {"source_host": address["host"], "source_port": address["zmq_port"]}
-        assert result(held_reader) == result(other_reader) == "ready"
+        assert all(result(reader) == "ready" for reader in pipes[1:])
         request(sender, "put", ("held", 7))
         before, registration_count = request(sender, "state")
         assert before == {"held": 0} and registration_count > 0
 
         held_reader.send(("get", ("held", 7, endpoint)))
         assert claimed.wait(20), "Receiver did not acquire its native source claim"
-        assert request(sender, "cleanup", "held") == ({"held": 1}, registration_count)
-        request(sender, "put", ("independent", 13))
-        assert (
-            request(other_reader, "get", ("independent", 13, endpoint))
-            == "exact payload"
-        )
-        assert request(sender, "state") == ({"held": 1}, registration_count)
-        print(
-            "CLAIM_RETAINED: cleanup left A registered and independent B finished",
-            flush=True,
-        )
+        if shutdown:
+            request(sender, "put", ("unclaimed", 13))
+            assert request(sender, "close", None) == ({"held": 1}, registration_count)
+            print("CLOSE_DEFERRED: only the claimed registration remains", flush=True)
+            proceed.set()
+            assert result(held_reader) == "exact payload"
+            assert request(sender, "wait_for_close", None) == ({}, 0)
+            print(
+                "CLOSE_DRAINED: exact READ and ACK, background shutdown finished",
+                flush=True,
+            )
+        else:
+            (other_reader,) = other_readers
+            assert request(sender, "cleanup", "held") == (
+                {"held": 1},
+                registration_count,
+            )
+            request(sender, "put", ("independent", 13))
+            assert (
+                request(other_reader, "get", ("independent", 13, endpoint))
+                == "exact payload"
+            )
+            assert request(sender, "state") == ({"held": 1}, registration_count)
+            print(
+                "CLAIM_RETAINED: cleanup left A registered and independent B finished",
+                flush=True,
+            )
 
-        proceed.set()
-        assert result(held_reader) == "exact payload"
-        assert request(sender, "state") == ({}, 0)
-        request(sender, "put", ("held", 19))
-        assert request(other_reader, "get", ("held", 19, endpoint)) == "exact payload"
-        assert request(sender, "state") == ({}, 0)
-        print(
-            "CLAIM_RELEASED: A finished, key reuse delivered new bytes, no registrations remain",
-            flush=True,
-        )
+            proceed.set()
+            assert result(held_reader) == "exact payload"
+            assert request(sender, "state") == ({}, 0)
+            request(sender, "put", ("held", 19))
+            assert (
+                request(other_reader, "get", ("held", 19, endpoint)) == "exact payload"
+            )
+            assert request(sender, "state") == ({}, 0)
+            print(
+                "CLAIM_RELEASED: A finished, key reuse delivered new bytes, no registrations remain",
+                flush=True,
+            )
     finally:
         proceed.set()
         for pipe, process in zip(pipes, processes, strict=True):
@@ -141,4 +168,8 @@ def main(source):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1])
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("source")
+    parser.add_argument("--close", action="store_true")
+    args = parser.parse_args()
+    main(args.source, args.close)

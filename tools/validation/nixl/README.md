@@ -93,3 +93,21 @@ receives with exact tensor values and ended with zero producer registrations.
 The gate is before READ submission, so it exercises the ownership contract
 between claim acquisition and ACK. The probe does not measure native teardown
 latency or exercise EngineCore scheduling or model/GPU execution.
+
+## Producer shutdown with an outstanding claim
+
+Run the same probe against upstream and the exact `5a3b14e8` PR revision
+prepared above.
+
+```bash
+claim_probe=tools/validation/nixl/nixl_native_claim_cleanup.py
+.venv/bin/python "$claim_probe" nixl-base --close
+.venv/bin/python "$claim_probe" nixl-stage-endpoint --close
+```
+
+The receiver pauses after claiming a published tensor. The producer publishes a
+second tensor and calls `close()`. The probe checks that the unclaimed
+registration is reclaimed and the claimed registration survives while shutdown
+is deferred. It then resumes the receiver and checks the exact tensor, the
+completion ACK, and the end of the background closer with zero producer
+registrations. It measures connector behavior on native CPU NIXL and UCX TCP.
