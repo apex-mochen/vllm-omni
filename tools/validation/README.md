@@ -204,3 +204,24 @@ The native client reported the key absent before publication. Two calls to the
 upstream connector's `get()` then returned identical 32,830-byte payloads and
 exact tensor values. This run covers the pinned upstream main revision. The
 cooperative deadline changes in #9616 remain outside this smoke test.
+
+## Integration with #9962 deadline receive
+
+The connector blob at upstream `10554d6285e270ada19e17712db25cb0d8ac6fd8`
+matches the connector blob at both PR merge bases. Using that blob for a
+file-level three-way merge of `572cf1095fe2aa7b16d032c393da73e2617f7e41`
+and `90d3adb19b0371788f013115af16aa02234cab5b` reports four conflict hunks.
+The overlapping changes cover admission to `put()`, serialization, input
+buffer ownership, and shutdown.
+
+The [reference resolution](mooncake_deadline_buffer_reference.patch) applies to
+the exact #9962 head. It keeps #9962's active-put accounting and its copy of
+caller-owned `ManagedBuffer` inputs. It adds the reusable serialization buffer
+to the copy path and clears it under the existing state lock, after active
+operations have drained. The resolved production file passed `git apply --check`,
+Python compilation, and Ruff. Runtime validation of the combined revision
+remains pending.
+
+When integrating the PR tests, initialize the new lifecycle state in #10024's
+constructor-free fixture. Its close-before-put case should reflect #9962's
+state-lock rejection result `(False, 0, None)`.
