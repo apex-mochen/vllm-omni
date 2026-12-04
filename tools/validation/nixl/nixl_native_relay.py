@@ -4,6 +4,7 @@ import ast
 import importlib
 import logging
 import multiprocessing
+import os
 import socket
 import sys
 from pathlib import Path
@@ -78,7 +79,7 @@ def load_stage_spec(root, config, init):
 def send_config(source, port_01, port_12):
     root, config, init, _ = components(source)
     case_config = {
-        "host": "auto",
+        "host": {"null": None, "padded-auto": " AUTO "}.get(os.environ.get("NIXL_TEST_HOST"), "auto"),
         "num_threads": 0,
         "metadata_query_timeout_ms": 2000,
         "transfer_timeout_s": 15,

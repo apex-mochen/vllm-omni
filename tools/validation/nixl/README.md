@@ -35,3 +35,17 @@ runner=tools/validation/nixl/nixl_native_relay.py
 .venv/bin/python "$runner" nixl-overlay patched
 .venv/bin/python "$runner" nixl-head patched
 ```
+
+To verify the shared producer and receiver handling of automatic hosts on
+`ec968e3d`, fetch and unpack that revision, then run the same three endpoint
+cases with each spelling:
+
+```bash
+current=ec968e3d422faa92fcb40b1a376449f888dc75af
+git --git-dir=sources.git fetch --depth=1 https://github.com/apex-mochen/vllm-omni.git "$current"
+mkdir nixl-current
+git --git-dir=sources.git archive "$current" "${paths[@]}" | tar -x -C nixl-current
+for host in auto null padded-auto; do
+  NIXL_TEST_HOST="$host" .venv/bin/python "$runner" nixl-current patched
+done
+```
