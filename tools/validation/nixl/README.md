@@ -49,3 +49,27 @@ for host in auto null padded-auto; do
   NIXL_TEST_HOST="$host" .venv/bin/python "$runner" nixl-current patched
 done
 ```
+
+## Producer cleanup with an outstanding claim
+
+After preparing the source trees and environment above, run:
+
+```bash
+claim_probe=tools/validation/nixl/nixl_native_claim_cleanup.py
+.venv/bin/python "$claim_probe" nixl-base
+.venv/bin/python "$claim_probe" nixl-current
+```
+
+One receiver pauses after acquiring the source claim for A. The producer calls
+`cleanup(A)`, and the probe checks that A retains its claim and registered
+storage while a second receiver independently transfers B. The first receiver
+then proceeds through a real NIXL READ and ACK. The producer reuses A's key and
+checks that the new value arrives and all registrations are released.
+
+Upstream `5dd51173` and #10412 head `ec968e3d` both passed on Ubuntu 24.04
+with native NIXL 1.5.2 and UCX TCP. Each revision completed all three
+receives with exact tensor values and ended with zero producer registrations.
+
+The gate is before READ submission, so it exercises the ownership contract
+between claim acquisition and ACK. The probe does not measure native teardown
+latency or exercise EngineCore scheduling or model/GPU execution.
