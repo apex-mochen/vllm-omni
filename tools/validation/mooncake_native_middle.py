@@ -18,7 +18,7 @@ BASE_PORTS = (26500, 26600)
 CONNECTOR_PACKAGE = "vllm_omni.distributed.omni_connectors"
 
 
-def setup(source, stage):
+def load_stage_spec(source, stage):
     module = load_connector(source)
     config = importlib.import_module(f"{CONNECTOR_PACKAGE}.utils.config")
     init = importlib.import_module(f"{CONNECTOR_PACKAGE}.utils.initialization")
@@ -54,6 +54,11 @@ def setup(source, stage):
         }
     )
     spec = config.ConnectorSpec(**scope["get_stage_connector_spec"](edges, stage, True))
+    return module, init, spec
+
+
+def setup(source, stage):
+    module, init, spec = load_stage_spec(source, stage)
     resolved = init.resolve_connector_spec(
         spec, stage_id=stage, role=spec.extra["role"]
     )
@@ -114,13 +119,13 @@ def stage_main(source, stage, pipe):
         pipe.send("reclaimed")
 
 
-def replay(source):
+def replay(source, worker_target=stage_main):
     ctx = multiprocessing.get_context("spawn")
     pipes, workers = [], []
     try:
         for stage in range(3):
             parent, child = ctx.Pipe()
-            worker = ctx.Process(target=stage_main, args=(source, stage, child))
+            worker = ctx.Process(target=worker_target, args=(source, stage, child))
             worker.start()
             child.close()
             pipes.append(parent)

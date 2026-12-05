@@ -121,6 +121,34 @@ source and middle input agreed on port 26500, and the middle output and
 sink agreed on port 26601. Both keys passed on both edges, and all three
 8 MiB pools were fully reclaimed.
 
+### Legacy async-chunk scheduler adapter
+
+Run the production `OmniChunkTransferAdapter` send and receive loops on the
+integration commit. Keep the same native TCP environment and loopback ports.
+
+```bash
+integrated=f0e636201c150cd70ab929d180026b6f9278b275
+git --git-dir=sources.git fetch --depth=1 https://github.com/apex-mochen/vllm-omni.git "$integrated"
+mkdir -p middle-integrated
+git --git-dir=sources.git archive "$integrated" \
+  vllm_omni/distributed/omni_connectors vllm_omni/engine/stage_init_utils.py \
+  vllm_omni/data_entry_keys.py vllm_omni/core/sched/duplex_stage_work.py \
+  | tar -x -C middle-integrated
+.venv/bin/python tools/validation/mooncake_native_chunk_adapter.py middle-integrated
+```
+
+The harness supplies synthetic scheduler requests and codec tensors, then
+calls the adapter's public `save_async` and `load_async` methods. Each receiving
+stage checks the chunk order, tensor values, and request-terminal marker. The
+first chunk uses the advertised sender endpoint and the second uses the
+configured endpoint. The full scheduler and model workers are outside the
+harness.
+
+On Ubuntu 24.04 with native Mooncake non-CUDA 0.3.14, both chunks passed on
+both edges. The middle and sink observed the terminal marker on the second
+chunk, and all three 8 MiB pools were fully reclaimed. All adapter worker
+threads exited after shutdown.
+
 ## Receive pool exhaustion and retry
 
 Run from the same directory and environment:
