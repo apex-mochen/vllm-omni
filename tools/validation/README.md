@@ -477,6 +477,32 @@ the same control port. The receiver found no old publication, then received
 the exact replacement tensor under the same key. Both pools were fully
 reclaimed. The test exercised registered CPU pools in a Linux VM.
 
+To replay the same case with upstream's newer serializer, apply the PR's
+production connector diff to upstream `ec4b3cb5`. The resulting connector
+blob is identical to `0289a209`. The serializer includes
+[#10117](https://github.com/vllm-project/vllm-omni/pull/10117), which handles
+a contiguous tensor whose size-one last axis has a non-unit stride.
+
+```bash
+shutdown_main=ec4b3cb5021a84a44b9f28757136262b78b43d4f
+shutdown_base=03720b2dfc3af0b5f3f1dc4402a1dc3b9d9e7ec5
+git --git-dir=sources.git fetch --depth=1 https://github.com/vllm-project/vllm-omni.git "$shutdown_main" "$shutdown_base"
+mkdir shutdown-merge
+git --git-dir=sources.git archive "$shutdown_main" vllm_omni/distributed/omni_connectors | tar -x -C shutdown-merge
+connector=vllm_omni/distributed/omni_connectors/connectors/mooncake_transfer_engine_connector.py
+git --git-dir=sources.git diff "$shutdown_base" "$partial_fix" -- "$connector" > shutdown-merge.patch
+(cd shutdown-merge && git apply ../shutdown-merge.patch)
+.venv/bin/python tools/validation/mooncake_native_encode_close.py shutdown-merge
+```
+
+The merged tree `0806bd341258aba9cb89629afd822a22553d91d6` passed the same
+native TCP shutdown and restart checks. A separate CPU serializer check used
+`torch.int32` input with shape `(4, 1)` and strides `(1, 4)`. The exact PR
+head's serializer rejected that input when viewing bytes. The merged
+serializer encoded it into 65 bytes and restored its shape, dtype, and
+values exactly. This input was checked through `OmniSerde.serialize_into`;
+the native shutdown replay uses its own contiguous payload.
+
 ## Integration with #9962 deadline receive
 
 The connector blob at upstream `10554d6285e270ada19e17712db25cb0d8ac6fd8`
