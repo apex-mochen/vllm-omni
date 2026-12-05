@@ -321,7 +321,8 @@ cfg_main=ec4b3cb5021a84a44b9f28757136262b78b43d4f
 git --git-dir=sources.git fetch --depth=1 https://github.com/vllm-project/vllm-omni.git "$cfg_main"
 mkdir cfg-main
 git --git-dir=sources.git archive "$cfg_main" vllm_omni/distributed/omni_connectors \
-  vllm_omni/diffusion/worker/stage_payload.py | tar -x -C cfg-main
+  vllm_omni/diffusion/worker/stage_payload.py \
+  vllm_omni/diffusion/distributed/group_coordinator.py | tar -x -C cfg-main
 .venv/bin/python tools/validation/nixl/diffusion_cfg_port_collision.py cfg-main
 ```
 
@@ -353,7 +354,8 @@ cfg_fixed=881862897f36b86aab1b0f349db2d061a90266d2
 git --git-dir=sources.git fetch --depth=1 https://github.com/apex-mochen/vllm-omni.git "$cfg_fixed"
 mkdir cfg-fixed
 git --git-dir=sources.git archive "$cfg_fixed" vllm_omni/distributed/omni_connectors \
-  vllm_omni/diffusion/worker/stage_payload.py | tar -x -C cfg-fixed
+  vllm_omni/diffusion/worker/stage_payload.py \
+  vllm_omni/diffusion/distributed/group_coordinator.py | tar -x -C cfg-fixed
 GLOO_SOCKET_IFNAME=lo .venv/bin/python tools/validation/nixl/diffusion_cfg_tp_owner_gloo.py cfg-main base
 GLOO_SOCKET_IFNAME=lo .venv/bin/python tools/validation/nixl/diffusion_cfg_tp_owner_gloo.py cfg-fixed fixed
 ```
@@ -362,6 +364,13 @@ In the Linux Gloo run, main elected ranks 0 and 2. Ranks 0–1 received
 rank 0's tensor and ranks 2–3 received rank 2's tensor. Commit `881862897`
 elected only rank 0 and delivered its exact tensor to all four ranks.
 Every rank also returned `None` in the no-payload case in both runs.
+
+Use `--production-coordinator` on both commands to exercise the upstream
+`GroupCoordinator`. The harness supplies a CPU platform and the TP and CFG
+rank layout. The real coordinators construct and use the Gloo groups.
+The base and fixed runs reproduced the same ownership and exact tensor
+results with this option. All ranks also checked a nested empty BF16 tensor,
+its accompanying metadata, and a separate no-payload broadcast.
 
 The `wan2_2_egd_nixl` deploy config uses NIXL on the denoise-to-decode
 edge. The topology declares `latents` as the denoiser's outgoing and the
