@@ -312,6 +312,29 @@ object broadcast adapters, and both ranks check exact values after fan-out.
 GLOO_SOCKET_IFNAME=lo .venv/bin/python tools/validation/nixl/diffusion_cfg_fanout_gloo.py cfg-main
 ```
 
+The `wan2_2_egd_nixl` deploy config uses NIXL on the denoise-to-decode
+edge. The topology declares `latents` as the denoiser's outgoing and the
+decoder's incoming payload. The following probe drives the upstream send and
+receive adapters with a synthetic BF16 BCTHW tensor. It uses two denoiser
+processes in one Gloo group and a separate decoder. The fixture injects CFG
+ownership so only denoiser rank zero creates a native NIXL sender. Both
+denoiser ranks must produce the same transfer handle, which the decoder uses
+to read its tensor. No Wan weights or GPU are needed.
+
+```bash
+GLOO_SOCKET_IFNAME=lo .venv/bin/python tools/validation/nixl/nixl_native_wan_cfg_handoff.py cfg-main
+GLOO_SOCKET_IFNAME=lo .venv/bin/python tools/validation/nixl/nixl_native_wan_cfg_handoff.py cfg-main --receive-timeout 20
+```
+
+The first command uses the upstream adapter's two-second receive budget.
+The second gives the emulated guest a separate diagnostic budget. The option
+passes a different `retry_seconds` value to that one fixture call. With the
+default budget, both denoiser ranks produced identical handles, but the
+decoder reported missing `latents`. With the 20-second diagnostic budget,
+the decoder received exact BF16 values over NIXL 1.5.2 and UCX TCP, and the
+sender had zero pending entries and registrations after ACK. This replay
+does not establish whether the production deadline is sufficient on GPUs.
+
 ## Post-bind NIXL endpoint handoff
 
 In the same environment and with `nixl-port-main` above, run:
