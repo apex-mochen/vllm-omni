@@ -338,11 +338,13 @@ def run(source, output, model, commands, startup_timeout, request_timeout):
         "TRANSFORMERS_OFFLINE": "1",
         "NO_COLOR": "1",
     }
-    check_gpu(model, env, output)
     processes = []
-    info = None
+    result = {"outcome": "failed", "phase": "preflight"}
+    audio = None
     http_record = output / "http.json"
     try:
+        check_gpu(model, env, output)
+        result["phase"] = "startup"
         for stage, command in enumerate(commands):
             if stage == 2:
                 command = [
@@ -367,19 +369,44 @@ def run(source, output, model, commands, startup_timeout, request_timeout):
                     )
                 )
         wait_ready(processes, output / "stage0.log", startup_timeout)
-        info = send_audio(output, request_timeout)
+        result["phase"] = "request"
+        audio = send_audio(output, request_timeout)
+        result["phase"] = "stage_liveness"
         assert_running(processes)
+        result["phase"] = "endpoint"
+    except Exception as error:
+        result["error"] = f"{type(error).__name__}: {error}"
+        raise
     finally:
-        stop_groups(processes)
-        if http_record.exists():
-            if info is None:
-                info = json.loads(http_record.read_text(encoding="utf-8"))
-            info.update(handshake(output, info["started_unix"], info["finished_unix"]))
-            write_json(output / "result.json", info)
-    if not info["address_verified"]:
-        raise RuntimeError(
-            "Audio completed without a successful receiver connection to the advertised listener"
-        )
+        try:
+            stop_groups(processes)
+        except Exception as error:
+            result["cleanup_error"] = f"{type(error).__name__}: {error}"
+            if "error" not in result:
+                result.update(phase="cleanup", error=result["cleanup_error"])
+                raise
+        finally:
+            if http_record.exists():
+                if audio is None:
+                    audio = json.loads(http_record.read_text(encoding="utf-8"))
+                result.update(audio)
+                try:
+                    result.update(
+                        handshake(output, audio["started_unix"], audio["finished_unix"])
+                    )
+                except OSError as error:
+                    result["endpoint_evidence_error"] = (
+                        f"{type(error).__name__}: {error}"
+                    )
+            if result["phase"] != "endpoint":
+                write_json(output / "result.json", result)
+    if not result.get("address_verified"):
+        message = "Audio completed without a successful receiver connection to the advertised listener"
+        result["error"] = f"RuntimeError: {message}"
+        write_json(output / "result.json", result)
+        raise RuntimeError(message)
+    result.update(outcome="passed", phase="complete")
+    write_json(output / "result.json", result)
 
 
 if __name__ == "__main__":
