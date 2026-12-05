@@ -149,6 +149,39 @@ both edges. The middle and sink observed the terminal marker on the second
 chunk, and all three 8 MiB pools were fully reclaimed. All adapter worker
 threads exited after shutdown.
 
+### Cancellation and recovery on the legacy adapter
+
+Use the same environment and checkouts as above. Add the stage-core resource
+release hook and adapter dependencies to the upstream checkout, and add the
+stage-core hook to the integrated checkout:
+
+```bash
+git --git-dir=sources.git archive "$upstream" \
+  vllm_omni/engine/stage_init_utils.py vllm_omni/engine/stage_engine_core_proc.py \
+  vllm_omni/core/sched/duplex_stage_work.py | tar -x -C rollout-main
+git --git-dir=sources.git archive "$integrated" vllm_omni/engine/stage_engine_core_proc.py \
+  | tar -x -C middle-integrated
+probe=tools/validation/mooncake_native_cancel.py
+.venv/bin/python "$probe" rollout-main
+.venv/bin/python "$probe" middle-integrated
+```
+
+Two native TCP peers run the legacy adapter with synthetic scheduler requests.
+The sender queues one payload that the receiver leaves unconsumed. The probe
+calls adapter cleanup and the stage-core release hook with that request ID,
+then observes the listener's real TTL sweep. The sender uses a 2-second
+test TTL and the connector's regular sweep cadence. After the original
+allocation is reclaimed, a fresh terminal chunk must transfer exactly and
+both 8 MiB pools must return to full capacity.
+
+On Ubuntu 24.04 with Mooncake non-CUDA 0.3.14, both revisions retained the
+unconsumed publication after request cleanup and the stage-core hook. The
+listener reclaimed it about 9.7 seconds after publication on `80a7d928` and
+10.0 seconds on `f0e63620`. Both follow-up terminal chunks arrived exactly,
+and both pools were fully reclaimed in each run. The 2-second test TTL was
+exercised with the normal 10-second sweep interval. The default TTL of 300
+seconds was verified in the source.
+
 ## Receive pool exhaustion and retry
 
 Run from the same directory and environment:

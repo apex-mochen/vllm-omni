@@ -28,8 +28,8 @@ def module(name, **attributes):
     return result
 
 
-def load_adapter(source, stage):
-    native, _, spec = load_stage_spec(source, stage)
+def load_adapter(source, stage, *, edge_count=2, buffer_ttl_seconds=None):
+    native, _, spec = load_stage_spec(source, stage, edge_count=edge_count)
     top = Path(source).resolve() / "vllm_omni"
     # Isolate model-worker imports. All adapter, queue, routing, factory,
     # Mooncake, serialization, and pool code exercised below is production code.
@@ -55,6 +55,8 @@ def load_adapter(source, stage):
     adapter_module = importlib.import_module(
         f"{CONNECTOR_PACKAGE}.transfer_adapter.chunk_transfer_adapter"
     )
+    if buffer_ttl_seconds is not None:
+        spec.extra["buffer_ttl_seconds"] = buffer_ttl_seconds
     config = SimpleNamespace(
         model_config=SimpleNamespace(
             stage_id=stage,

@@ -4,7 +4,7 @@ import argparse
 import ast
 import importlib
 import multiprocessing
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -18,7 +18,7 @@ BASE_PORTS = (26500, 26600)
 CONNECTOR_PACKAGE = "vllm_omni.distributed.omni_connectors"
 
 
-def load_stage_spec(source, stage):
+def load_stage_spec(source, stage, *, edge_count=2):
     module = load_connector(source)
     config = importlib.import_module(f"{CONNECTOR_PACKAGE}.utils.config")
     init = importlib.import_module(f"{CONNECTOR_PACKAGE}.utils.initialization")
@@ -50,7 +50,7 @@ def load_stage_spec(source, stage):
                     "buffer_ttl_seconds": 180,
                 },
             )
-            for index, port in enumerate(BASE_PORTS)
+            for index, port in enumerate(BASE_PORTS[:edge_count])
         }
     )
     spec = config.ConnectorSpec(**scope["get_stage_connector_spec"](edges, stage, True))
@@ -119,17 +119,32 @@ def stage_main(source, stage, pipe):
         pipe.send("reclaimed")
 
 
-def replay(source, worker_target=stage_main):
+@contextmanager
+def stage_workers(source, worker_target, stage_count):
     ctx = multiprocessing.get_context("spawn")
     pipes, workers = [], []
     try:
-        for stage in range(3):
+        for stage in range(stage_count):
             parent, child = ctx.Pipe()
             worker = ctx.Process(target=worker_target, args=(source, stage, child))
             worker.start()
             child.close()
             pipes.append(parent)
             workers.append(worker)
+        yield pipes
+    finally:
+        for pipe in pipes:
+            pipe.close()
+        for worker in workers:
+            worker.join(10)
+            if worker.is_alive():
+                worker.terminate()
+                worker.join(5)
+    assert all(worker.exitcode == 0 for worker in workers)
+
+
+def replay(source, worker_target=stage_main):
+    with stage_workers(source, worker_target, 3) as pipes:
         source_info, middle_info, sink_info = map(receive, pipes)
         assert source_info[0] and middle_info[0] and not sink_info[0]
         assert source_info[2] == middle_info[1]
@@ -146,15 +161,6 @@ def replay(source, worker_target=stage_main):
         for pipe in pipes:
             pipe.send("check reclamation")
         assert all(receive(pipe) == "reclaimed" for pipe in pipes)
-    finally:
-        for pipe in pipes:
-            pipe.close()
-        for worker in workers:
-            worker.join(10)
-            if worker.is_alive():
-                worker.terminate()
-                worker.join(5)
-    assert all(worker.exitcode == 0 for worker in workers)
     print(
         "MIDDLE_RELAY_PASSED: four exact transfers, three fully reclaimed pools",
         flush=True,
