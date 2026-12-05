@@ -342,6 +342,27 @@ object broadcast adapters, and both ranks check exact values after fan-out.
 GLOO_SOCKET_IFNAME=lo .venv/bin/python tools/validation/nixl/diffusion_cfg_fanout_gloo.py cfg-main
 ```
 
+For the production election with TP=2 and CFG=2, run the pinned upstream
+methods on a four-process Linux Gloo grid. Each reference owner starts with
+a distinct tensor. The probe verifies which ranks are elected, the exact
+values seen by each rank, and the collective behavior when no payload is
+available. It uses real Gloo collectives behind fixture group adapters.
+
+```bash
+cfg_fixed=881862897f36b86aab1b0f349db2d061a90266d2
+git --git-dir=sources.git fetch --depth=1 https://github.com/apex-mochen/vllm-omni.git "$cfg_fixed"
+mkdir cfg-fixed
+git --git-dir=sources.git archive "$cfg_fixed" vllm_omni/distributed/omni_connectors \
+  vllm_omni/diffusion/worker/stage_payload.py | tar -x -C cfg-fixed
+GLOO_SOCKET_IFNAME=lo .venv/bin/python tools/validation/nixl/diffusion_cfg_tp_owner_gloo.py cfg-main base
+GLOO_SOCKET_IFNAME=lo .venv/bin/python tools/validation/nixl/diffusion_cfg_tp_owner_gloo.py cfg-fixed fixed
+```
+
+In the Linux Gloo run, main elected ranks 0 and 2. Ranks 0–1 received
+rank 0's tensor and ranks 2–3 received rank 2's tensor. Commit `881862897`
+elected only rank 0 and delivered its exact tensor to all four ranks.
+Every rank also returned `None` in the no-payload case in both runs.
+
 The `wan2_2_egd_nixl` deploy config uses NIXL on the denoise-to-decode
 edge. The topology declares `latents` as the denoiser's outgoing and the
 decoder's incoming payload. The following probe drives the upstream send and
