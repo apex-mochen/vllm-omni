@@ -303,6 +303,15 @@ the CFG group to the election and leaves the port formula unchanged. Only
 CFG rank zero attempted to bind in that control. The probe tests election and
 binding. Model execution and CFG tensor broadcast are outside this test.
 
+To check fan-out separately on Linux, run the ordinary payload broadcast
+method with a two-rank Gloo group. Rank zero starts with a tensor and rank
+one starts without a payload. The fixture supplies the group's tensor and
+object broadcast adapters, and both ranks check exact values after fan-out.
+
+```bash
+GLOO_SOCKET_IFNAME=lo .venv/bin/python tools/validation/nixl/diffusion_cfg_fanout_gloo.py cfg-main
+```
+
 ## Post-bind NIXL endpoint handoff
 
 In the same environment and with `nixl-port-main` above, run:
