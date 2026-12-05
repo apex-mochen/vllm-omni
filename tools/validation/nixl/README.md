@@ -275,6 +275,34 @@ Both PP coordinates resolved to TCP port 54405 in the recorded run. The first
 listener bound successfully and the second returned `EADDRINUSE`. The
 distinct-TP control bound port 54421 on the same interface.
 
+### Ordinary diffusion payloads with CFG parallelism
+
+On main `ec4b3cb5`, the MRv2 model runner rejects PP greater than one before
+creating its data plane. The PP result above is therefore a resolver example.
+The synchronous diffusion payload path has a different way to reach duplicate
+listener ownership. Its leader selection considers the payload broadcast
+groups. With TP=1, SP=1, HSDP disabled and CFG=2, the current group selection
+omits CFG, so the two CFG coordinates each fall back to TP-local rank zero.
+The synchronous connector manager computes its sender port from that same
+TP-local rank.
+
+```bash
+cfg_main=ec4b3cb5021a84a44b9f28757136262b78b43d4f
+git --git-dir=sources.git fetch --depth=1 https://github.com/vllm-project/vllm-omni.git "$cfg_main"
+mkdir cfg-main
+git --git-dir=sources.git archive "$cfg_main" vllm_omni/distributed/omni_connectors \
+  vllm_omni/diffusion/worker/stage_payload.py | tar -x -C cfg-main
+.venv/bin/python tools/validation/nixl/diffusion_cfg_port_collision.py cfg-main
+```
+
+The probe loads the upstream group-selection, rank, and port functions with
+fixture group coordinates. Two local processes then hold real ZeroMQ ROUTER
+listeners through the bind check. Both CFG coordinates were elected and chose
+port 57240. The second bind returned `EADDRINUSE`. A diagnostic control adds
+the CFG group to the election and leaves the port formula unchanged. Only
+CFG rank zero attempted to bind in that control. The probe tests election and
+binding. Model execution and CFG tensor broadcast are outside this test.
+
 ## Post-bind NIXL endpoint handoff
 
 In the same environment and with `nixl-port-main` above, run:
