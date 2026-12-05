@@ -2,6 +2,7 @@
 
 import argparse
 import multiprocessing
+import os
 from contextlib import closing
 
 import torch
@@ -79,7 +80,7 @@ def consumer(source, config, pipe, claimed=None, proceed=None):
             pipe.send("exact payload")
 
 
-def main(source, shutdown):
+def main(source, shutdown, lazy_registration):
     producer_config, _, receiver_config = send_config(source, *available_ports())
     receiver_config = {**receiver_config, "from_stage": 0, "stage_id": 1}
     ctx = multiprocessing.get_context("spawn")
@@ -101,15 +102,27 @@ def main(source, shutdown):
             pipes.append(parent)
             processes.append(process)
         sender, held_reader, *other_readers = pipes
-        address = result(sender)
+        startup_timeout = float(os.environ.get("NIXL_TEST_STARTUP_TIMEOUT_S", "90"))
+        address = result(sender, timeout=startup_timeout)
         endpoint = {"source_host": address["host"], "source_port": address["zmq_port"]}
-        assert all(result(reader) == "ready" for reader in pipes[1:])
+        assert all(
+            result(reader, timeout=startup_timeout) == "ready" for reader in pipes[1:]
+        )
         request(sender, "put", ("held", 7))
-        before, registration_count = request(sender, "state")
-        assert before == {"held": 0} and registration_count > 0
+        before, initial_registrations = request(sender, "state")
+        assert before == {"held": 0}, before
+        if lazy_registration:
+            assert initial_registrations == 0, initial_registrations
+        else:
+            assert initial_registrations > 0, initial_registrations
 
         held_reader.send(("get", ("held", 7, endpoint)))
         assert claimed.wait(20), "Receiver did not acquire its native source claim"
+        after, registration_count = request(sender, "state")
+        assert after == {"held": 1} and registration_count > 0, (
+            after,
+            registration_count,
+        )
         if shutdown:
             request(sender, "put", ("unclaimed", 13))
             assert request(sender, "close", None) == ({"held": 1}, registration_count)
@@ -171,5 +184,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source")
     parser.add_argument("--close", action="store_true")
+    parser.add_argument("--lazy-registration", action="store_true")
     args = parser.parse_args()
-    main(args.source, args.close)
+    main(args.source, args.close, args.lazy_registration)

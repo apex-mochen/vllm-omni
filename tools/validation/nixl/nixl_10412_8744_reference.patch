@@ -1,0 +1,505 @@
+diff --git a/docs/design/feature/omni_connectors/nixl_connector.md b/docs/design/feature/omni_connectors/nixl_connector.md
+index 07bcce64fa2330b209a1f00854d708f17d2342b5..f077ac02cd48076bb49ca7514636a23f4e60df9f 100644
+--- a/docs/design/feature/omni_connectors/nixl_connector.md
++++ b/docs/design/feature/omni_connectors/nixl_connector.md
+@@ -92,7 +92,9 @@ stages:
+ 
+ Parameters:
+ 
+-- `host`: address the producer binds its handshake socket to (`"auto"` to detect).
++- `host`: address the producer binds its handshake socket to. An omitted or
++  null value and automatic placeholders such as `"auto"` use route detection
++  on both the producer and the same-host receiver fallback.
+ - `zmq_port`: handshake port. If a producer omits it, an ephemeral port is opened
+   for ownership claims and returned in `put()` metadata. The value in the deploy YAML is a
+   base port. Purpose, replica, rank, and producer-stage offsets are added centrally,
+@@ -100,6 +102,9 @@ Parameters:
+   without one config entry per rank.
+ - `sender_host` / `sender_zmq_port`: consumer-side override naming the producer's
+   handshake endpoint. Only needed when the consumer cannot learn it from metadata.
++  With no concrete sender or host address, a same-host receiver uses its routed
++  local address. Multi-host receivers without endpoint metadata require an
++  explicit producer address.
+   In replicated deployments, the producer endpoint is carried with each request and
+   selected at `get()` time; it is not mutable connector-wide state.
+   Explicit sender ports are preserved, not recomputed using the receiver replica.
+diff --git a/tests/distributed/omni_connectors/test_nixl_connector.py b/tests/distributed/omni_connectors/test_nixl_connector.py
+index 0b9bdee1a728127e529a74e8941e1dc5e5f68d66..86f51827e209f2048e7353720cb05eae00800008 100644
+--- a/tests/distributed/omni_connectors/test_nixl_connector.py
++++ b/tests/distributed/omni_connectors/test_nixl_connector.py
+@@ -133,33 +133,59 @@ def test_wait_for_metadata_stops_at_deadline(monkeypatch):
+ 
+ 
+ @pytest.mark.parametrize("async_chunk", [False, True])
+-def test_three_stage_incoming_and_outgoing_endpoints(nixl_connector_cls, async_chunk):
++@pytest.mark.parametrize(
++    ("host", "sender_host"),
++    [("127.0.0.1", None), (None, None), (" AUTO ", None), ("127.0.0.1", " AUTO ")],
++)
++def test_three_stage_incoming_and_outgoing_endpoints(nixl_connector_cls, monkeypatch, async_chunk, host, sender_host):
++    from vllm_omni.distributed.omni_connectors.utils import initialization
+     from vllm_omni.distributed.omni_connectors.utils.config import ConnectorSpec, OmniTransferConfig
+-    from vllm_omni.distributed.omni_connectors.utils.initialization import resolve_connector_spec
++    from vllm_omni.engine.stage_engine_core_client import StageEngineCoreClient
+     from vllm_omni.engine.stage_init_utils import get_stage_connector_spec
+ 
++    monkeypatch.setattr(nixl_connector_cls, "_get_local_ip", staticmethod(lambda: "127.0.0.1"))
++    monkeypatch.setattr(initialization, "resolve_local_host", lambda: "127.0.0.1")
++    contact_host = "127.0.0.2" if sender_host else "127.0.0.1"
++    monkeypatch.setattr(StageEngineCoreClient, "_resolve_contact_host", lambda self: contact_host)
+     config = OmniTransferConfig(
+         connectors={
+-            ("0", "1"): ConnectorSpec(name="NixlConnector", extra={"host": "127.0.0.1", "zmq_port": PORT}),
+-            ("1", "2"): ConnectorSpec(name="NixlConnector", extra={"host": "127.0.0.1", "zmq_port": PORT + 10}),
++            ("0", "1"): ConnectorSpec(
++                name="NixlConnector", extra={"host": host, "sender_host": sender_host, "zmq_port": PORT}
++            ),
++            ("1", "2"): ConnectorSpec(
++                name="NixlConnector", extra={"host": host, "sender_host": sender_host, "zmq_port": PORT + 10}
++            ),
+         }
+     )
+     connectors = []
++    endpoints = []
+     try:
+         for stage in range(3):
+             spec = get_stage_connector_spec(config, stage, async_chunk)
+-            resolved = resolve_connector_spec(ConnectorSpec(**spec), stage_id=stage, role=spec["extra"]["role"])
++            resolved = initialization.resolve_connector_spec(
++                ConnectorSpec(**spec), stage_id=stage, role=spec["extra"]["role"]
++            )
+             connectors.append(nixl_connector_cls(resolved.extra))
++            if stage < 2:
++                client = object.__new__(StageEngineCoreClient)
++                client.stage_id = stage
++                client.replica_id = 0
++                client.vllm_config = types.SimpleNamespace(
++                    model_config=types.SimpleNamespace(stage_connector_config=spec)
++                )
++                sender = client._build_payload_sender_info()
++                assert sender is not None
++                endpoints.append({"source_host": sender["host"], "source_port": sender["zmq_port"]})
+         first, middle, last = connectors
+         assert middle._sender_zmq_port == PORT
+         assert middle._serving_handshake
+         assert middle._zmq_port == PORT + 11
+         first.put("0", "1", "incoming", torch.ones(1))
+-        incoming = _wait_for_metadata(middle, "incoming")
++        incoming = _wait_for_metadata(middle, "incoming", endpoints[0])
+         assert incoming["sender_zmq_port"] == PORT
+         assert incoming["generation"] == first._published["incoming"]["generation"]
+         middle.put("1", "2", "outgoing", torch.ones(1))
+-        outgoing = _wait_for_metadata(last, "outgoing")
++        outgoing = _wait_for_metadata(last, "outgoing", endpoints[1])
+         assert outgoing["sender_zmq_port"] == PORT + 11
+         assert outgoing["generation"] == middle._published["outgoing"]["generation"]
+     finally:
+@@ -268,9 +294,14 @@ def test_manager_receiver_preserves_explicit_standalone_sender(producer, need_re
+             receiver.close()
+ 
+ 
+-def test_middle_stage_advertises_its_outgoing_replica_endpoint():
++@pytest.mark.parametrize(
++    ("sender_host", "expected_host"),
++    [(None, "10.0.0.2"), (" AUTO ", "10.0.0.2"), ("10.0.0.3", "10.0.0.3")],
++)
++def test_middle_stage_advertises_its_outgoing_replica_endpoint(monkeypatch, sender_host, expected_host):
+     from vllm_omni.engine.stage_engine_core_client import StageEngineCoreClient
+ 
++    monkeypatch.setattr(StageEngineCoreClient, "_resolve_contact_host", lambda self: "192.0.2.20")
+     client = object.__new__(StageEngineCoreClient)
+     client.stage_id = 1
+     client.replica_id = 3
+@@ -283,12 +314,17 @@ def test_middle_stage_advertises_its_outgoing_replica_endpoint():
+                     "host": "10.0.0.1",
+                     "zmq_port": 47000,
+                     "from_stage": 0,
+-                    "outgoing": {"host": "10.0.0.2", "zmq_port": 48000, "from_stage": 1},
++                    "outgoing": {
++                        "host": "10.0.0.2",
++                        "sender_host": sender_host,
++                        "zmq_port": 48000,
++                        "from_stage": 1,
++                    },
+                 },
+             }
+         )
+     )
+-    assert client._build_payload_sender_info() == {"host": "10.0.0.2", "zmq_port": 51073}
++    assert client._build_payload_sender_info() == {"host": expected_host, "zmq_port": 51073}
+ 
+ 
+ @pytest.mark.parametrize("direct", [False, True])
+@@ -1392,10 +1428,12 @@ def test_unclaimed_prefixes_do_not_create_native_contexts(producer, monkeypatch)
+     assert producer._pending["request0_0_0"].agent is not producer._pending["request1_0_0"].agent
+ 
+ 
+-def test_handshake_serves_metadata_when_caller_has_none(producer, consumer):
++@pytest.mark.parametrize("forwarded_host", [None, " AUTO ", "*", "0.0.0.0", "::"])
++def test_handshake_uses_configured_endpoint_without_concrete_metadata(producer, consumer, forwarded_host):
+     _, _, published = producer.put("0", "1", "req-1", torch.arange(4, dtype=torch.float32))
+ 
+-    resolved = _wait_for_metadata(consumer, "req-1")
++    metadata = None if forwarded_host is None else {"source_host": forwarded_host, "source_port": PORT}
++    resolved = _wait_for_metadata(consumer, "req-1", metadata)
+ 
+     # msgpack has no tuple type, so region descriptors arrive as lists; get()
+     # re-tuples them before handing them to NIXL.
+@@ -1429,7 +1467,8 @@ def test_legacy_metadata_without_generation_skips_the_handshake(consumer):
+     assert consumer._resolve_metadata("req-2", direct) is direct
+ 
+ 
+-def test_source_endpoint_metadata_overrides_configured_sender(consumer, monkeypatch):
++@pytest.mark.parametrize("sender_host", [None, " AUTO "])
++def test_source_endpoint_metadata_overrides_configured_sender(consumer, monkeypatch, sender_host):
+     queried = []
+     expected = {"schema_version": 1, "kind": "tensors", "tensor_specs": []}
+ 
+@@ -1441,7 +1480,12 @@ def test_source_endpoint_metadata_overrides_configured_sender(consumer, monkeypa
+ 
+     resolved = consumer._resolve_metadata(
+         "req-tp4-rank3",
+-        {"source_host": "10.0.0.3", "source_port": PORT + 3 * 16},
++        {
++            "sender_host": sender_host,
++            "sender_zmq_port": PORT,
++            "source_host": "10.0.0.3",
++            "source_port": PORT + 3 * 16,
++        },
+     )
+ 
+     assert resolved is expected
+diff --git a/tests/distributed/omni_connectors/test_omni_connector_configs.py b/tests/distributed/omni_connectors/test_omni_connector_configs.py
+index 6048de40a3562ceb59a996d468ac91786b83fbd6..7f9abbd19ccf6f208695b720d4d0b001304647e0 100644
+--- a/tests/distributed/omni_connectors/test_omni_connector_configs.py
++++ b/tests/distributed/omni_connectors/test_omni_connector_configs.py
+@@ -88,3 +88,117 @@ def test_load_qwen_yaml_configs(yaml_file):
+ 
+     except Exception as e:
+         pytest.fail(f"Failed to load config {yaml_file.name}: {e}")
++
++
++def test_receiver_auto_sender_host_resolves_to_local_address():
++    from vllm_omni.distributed.omni_connectors.utils.config import ConnectorSpec
++    from vllm_omni.distributed.omni_connectors.utils.initialization import (
++        resolve_connector_spec,
++    )
++
++    spec = ConnectorSpec(
++        name="NixlConnector",
++        extra={"host": "auto", "zmq_port": 50061, "from_stage": 1},
++    )
++    resolved = resolve_connector_spec(spec, stage_id=2, role="receiver")
++
++    assert resolved.extra["sender_host"] not in {"auto", "0.0.0.0", "*", "::"}
++    assert resolved.extra["sender_zmq_port"] == 50062
++
++
++def test_receiver_explicit_sender_host_is_preserved():
++    from vllm_omni.distributed.omni_connectors.utils.config import ConnectorSpec
++    from vllm_omni.distributed.omni_connectors.utils.initialization import (
++        resolve_connector_spec,
++    )
++
++    spec = ConnectorSpec(
++        name="NixlConnector",
++        extra={
++            "host": "auto",
++            "sender_host": "10.1.2.3",
++            "zmq_port": 50061,
++            "from_stage": 1,
++        },
++    )
++    resolved = resolve_connector_spec(spec, stage_id=2, role="receiver")
++
++    assert resolved.extra["sender_host"] == "10.1.2.3"
++    assert resolved.extra["sender_zmq_port"] == 50062
++
++
++def test_receiver_preserves_concrete_host_without_sender_host():
++    from vllm_omni.distributed.omni_connectors.utils.config import ConnectorSpec
++    from vllm_omni.distributed.omni_connectors.utils.initialization import (
++        resolve_connector_spec,
++    )
++
++    spec = ConnectorSpec(
++        name="NixlConnector",
++        extra={"host": "192.0.2.83", "zmq_port": 50061, "from_stage": 1},
++    )
++    resolved = resolve_connector_spec(spec, stage_id=2, role="receiver")
++
++    assert resolved.extra["sender_host"] == "192.0.2.83"
++
++
++def test_receiver_normalizes_explicit_auto_sender_host():
++    from vllm_omni.distributed.omni_connectors.utils.config import ConnectorSpec
++    from vllm_omni.distributed.omni_connectors.utils.initialization import (
++        resolve_connector_spec,
++    )
++
++    spec = ConnectorSpec(
++        name="NixlConnector",
++        extra={
++            "host": "auto",
++            "sender_host": "auto",
++            "zmq_port": 50061,
++            "from_stage": 1,
++        },
++    )
++    resolved = resolve_connector_spec(spec, stage_id=2, role="receiver")
++
++    assert resolved.extra["sender_host"] != "auto"
++
++
++def test_receiver_auto_uses_producer_route_address(monkeypatch):
++    from vllm_omni.distributed.omni_connectors.utils import initialization
++    from vllm_omni.distributed.omni_connectors.utils.config import ConnectorSpec
++
++    monkeypatch.setattr(initialization, "resolve_local_host", lambda: "10.0.0.7")
++    spec = ConnectorSpec(
++        name="NixlConnector",
++        extra={"host": "auto", "zmq_port": 50061, "from_stage": 1},
++    )
++    resolved = initialization.resolve_connector_spec(spec, stage_id=2, role="receiver")
++
++    assert resolved.extra["sender_host"] == "10.0.0.7"
++
++
++@pytest.mark.parametrize(
++    "name",
++    ["MooncakeTransferEngineConnector", "MoriTransferEngineConnector", "YuanrongTransferEngineConnector"],
++)
++@pytest.mark.parametrize(
++    ("hosts", "expected"),
++    [
++        ({}, "127.0.0.1"),
++        ({"host": "auto"}, "auto"),
++        ({"host": "auto", "sender_host": "192.0.2.19"}, "192.0.2.19"),
++        ({"host": "192.0.2.19", "sender_host": "auto"}, "auto"),
++    ],
++)
++def test_receiver_non_nixl_retains_configured_sender_host(monkeypatch, name, hosts, expected):
++    from vllm_omni.distributed.omni_connectors.utils import initialization
++    from vllm_omni.distributed.omni_connectors.utils.config import ConnectorSpec
++
++    def unexpected_route_lookup():
++        pytest.fail("Non-NIXL receiver attempted to infer a local sender address")
++
++    monkeypatch.setattr(initialization, "resolve_local_host", unexpected_route_lookup)
++    spec = ConnectorSpec(name=name, extra={**hosts, "zmq_port": 50061, "from_stage": 1})
++    resolved = initialization.resolve_connector_spec(spec, stage_id=2, role="receiver")
++
++    assert resolved.extra["sender_host"] == expected
++    assert resolved.extra["sender_zmq_port"] == 50062
+diff --git a/vllm_omni/distributed/omni_connectors/connectors/nixl_connector.py b/vllm_omni/distributed/omni_connectors/connectors/nixl_connector.py
+index 1e980a3f00b04a3d7cec5fa22dea770a5ac87369..afa0d8e5f9b24d5147a786351335100616b9ab05 100644
+--- a/vllm_omni/distributed/omni_connectors/connectors/nixl_connector.py
++++ b/vllm_omni/distributed/omni_connectors/connectors/nixl_connector.py
+@@ -5,7 +5,6 @@ from __future__ import annotations
+ 
+ import math
+ import os
+-import socket
+ import sys
+ import threading
+ import time
+@@ -18,6 +17,7 @@ import torch
+ import zmq
+ 
+ from ..utils.logging import get_connector_logger
++from ..utils.network import is_auto_host, resolve_local_host
+ from .base import OmniConnectorBase
+ 
+ logger = get_connector_logger(__name__)
+@@ -225,12 +225,8 @@ class NixlConnector(OmniConnectorBase):
+         if self._zmq_port is None:
+             return
+ 
+-        host_value = str(self.config.get("host", "auto"))
+-        self.host = (
+-            self._get_local_ip()
+-            if host_value.lower() == "auto" or host_value in {"", "*", "0.0.0.0", "::"}
+-            else host_value
+-        )
++        host_value = self.config.get("host")
++        self.host = self._get_local_ip() if is_auto_host(host_value) else str(host_value)
+         self._zmq_port = int(self._zmq_port)
+         self._listener_thread = threading.Thread(
+             target=self._handshake_listener_loop, name="nixl-handshake", daemon=True
+@@ -674,10 +670,10 @@ class NixlConnector(OmniConnectorBase):
+             return None
+         host = metadata.get("sender_host")
+         port = metadata.get("sender_zmq_port")
+-        if not host or not port:
++        if not host or is_auto_host(host) or not port:
+             host = metadata.get("source_host")
+             port = metadata.get("source_port")
+-        if not host or not port:
++        if not host or is_auto_host(host) or not port:
+             return None
+         return str(host), int(port)
+ 
+@@ -926,16 +922,7 @@ class NixlConnector(OmniConnectorBase):
+     @staticmethod
+     def _get_local_ip() -> str:
+         """Resolve the externally routable local address for the handshake bind."""
+-        try:
+-            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+-                probe.connect(("8.8.8.8", 80))
+-                return probe.getsockname()[0]
+-        except Exception:
+-            try:
+-                return socket.gethostbyname(socket.gethostname())
+-            except Exception:
+-                logger.warning("NixlConnector could not resolve a local IP; binding loopback")
+-                return "127.0.0.1"
++        return resolve_local_host()
+ 
+     def _wait_for_transfer(self, handle: int, request_id: str) -> None:
+         deadline = time.monotonic() + self._transfer_timeout_s
+diff --git a/vllm_omni/distributed/omni_connectors/utils/initialization.py b/vllm_omni/distributed/omni_connectors/utils/initialization.py
+index 7c12ab6a7670f075ca68650774c3ed146768be12..f9576e7ca11893151b895a74640cf66dab4b39ce 100644
+--- a/vllm_omni/distributed/omni_connectors/utils/initialization.py
++++ b/vllm_omni/distributed/omni_connectors/utils/initialization.py
+@@ -15,6 +15,7 @@ from .config import TRANSFER_ENGINE_CONNECTOR_NAMES, ConnectorSpec, OmniTransfer
+ from .env import expand_env_int
+ from .local_rank import get_connector_local_rank
+ from .logging import get_connector_logger
++from .network import is_auto_host, resolve_local_host
+ 
+ if TYPE_CHECKING:
+     from ..connectors.base import OmniConnectorBase
+@@ -90,7 +91,7 @@ def resolve_connector_spec(
+     local_rank: int = 0,
+     replica_id: int = 0,
+ ) -> ConnectorSpec:
+-    """Copy and resolve a connector spec for one stage worker."""
++    """Resolve one stage worker; NIXL can infer the sender only for a same-host fallback."""
+     extra = dict(spec.extra or {})
+     extra["stage_id"] = stage_id
+     if role is not None:
+@@ -108,7 +109,14 @@ def resolve_connector_spec(
+             replica_id=replica_id,
+         )
+     if role == "receiver":
+-        extra.setdefault("sender_host", extra.get("host", "127.0.0.1"))
++        if spec.name == "NixlConnector":
++            sender_host = extra.get("sender_host")
++            if is_auto_host(sender_host):
++                host = extra.get("host")
++                sender_host = resolve_local_host() if is_auto_host(host) else host
++            extra["sender_host"] = sender_host
++        else:
++            extra.setdefault("sender_host", extra.get("host", "127.0.0.1"))
+         extra.setdefault("sender_zmq_port", resolved_port)
+         extra.pop("zmq_port", None)
+         outgoing = extra.get("outgoing")
+diff --git a/vllm_omni/distributed/omni_connectors/utils/network.py b/vllm_omni/distributed/omni_connectors/utils/network.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..144be160df64d06fb086dedff90becf141e8c8bd
+--- /dev/null
++++ b/vllm_omni/distributed/omni_connectors/utils/network.py
+@@ -0,0 +1,28 @@
++# SPDX-License-Identifier: Apache-2.0
++# SPDX-FileCopyrightText: Copyright contributors to the vLLM-Omni project
++
++import socket
++
++from .env import AUTO_HOST_VALUES
++from .logging import get_connector_logger
++
++logger = get_connector_logger(__name__)
++
++
++def is_auto_host(value: object) -> bool:
++    """Recognize an unset or automatic host for NIXL bind and dial."""
++    return value is None or str(value).strip().lower() in AUTO_HOST_VALUES
++
++
++def resolve_local_host() -> str:
++    """Resolve the local IPv4 address shared by NIXL bind and dial."""
++    try:
++        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
++            probe.connect(("8.8.8.8", 80))
++            return str(probe.getsockname()[0])
++    except OSError:
++        try:
++            return socket.gethostbyname(socket.gethostname())
++        except OSError:
++            logger.warning("NIXL could not resolve a local IP; using loopback")
++            return "127.0.0.1"
+diff --git a/vllm_omni/engine/stage_engine_core_client.py b/vllm_omni/engine/stage_engine_core_client.py
+index a8ab3678e9b328597c8960fa874772f7ea08e762..18af280f707986e17bca73c07eb66da8970750a4 100644
+--- a/vllm_omni/engine/stage_engine_core_client.py
++++ b/vllm_omni/engine/stage_engine_core_client.py
+@@ -29,6 +29,7 @@ from vllm_omni.distributed.omni_connectors.utils.initialization import (
+     KV_TRANSFER_PORT_OFFSET,
+ )
+ from vllm_omni.distributed.omni_connectors.utils.kv_utils import kv_zmq_port
++from vllm_omni.distributed.omni_connectors.utils.network import is_auto_host
+ from vllm_omni.engine import OmniEngineCoreOutput, OmniEngineCoreOutputs
+ from vllm_omni.engine.stage_client import StageClientBase
+ from vllm_omni.engine.stage_init_utils import StageMetadata
+@@ -311,6 +312,7 @@ class StageEngineCoreClientBase(StageClientBase):
+     def _build_payload_sender_info(self) -> dict[str, Any] | None:
+         model_config = getattr(self.vllm_config, "model_config", None)
+         connector_config = getattr(model_config, "stage_connector_config", None)
++        connector_type = connector_config.get("name") if isinstance(connector_config, dict) else None
+         extra = connector_config.get("extra") if isinstance(connector_config, dict) else None
+         outgoing = extra.get("outgoing") if isinstance(extra, dict) else None
+ 
+@@ -333,6 +335,7 @@ class StageEngineCoreClientBase(StageClientBase):
+         else:
+             if not isinstance(extra, dict) or extra.get("role") != "sender":
+                 extra = kv_connector_config
++                connector_type = extra.get("type") if isinstance(extra, dict) else None
+             if not isinstance(extra, dict) or extra.get("role") != "sender":
+                 return None
+             base_port = extra.get("zmq_port", 50051)
+@@ -341,7 +344,7 @@ class StageEngineCoreClientBase(StageClientBase):
+                 base_port = int(os.path.expandvars(str(kv_port))) - KV_TRANSFER_PORT_OFFSET
+         if base_port is None:
+             return None
+-        sender_host = self._resolve_sender_host_from_config(extra)
++        sender_host = self._resolve_sender_host_from_config(extra, connector_type)
+         if sender_host is None:
+             return None
+         from vllm_omni.distributed.omni_connectors.utils.initialization import compute_connector_zmq_port
+@@ -359,11 +362,18 @@ class StageEngineCoreClientBase(StageClientBase):
+     def get_payload_sender_info(self) -> dict[str, Any] | None:
+         return dict(self._payload_sender_info) if self._payload_sender_info is not None else None
+ 
+-    def _resolve_sender_host_from_config(self, connector_config: dict[str, Any]) -> str | None:
+-        host = connector_config.get("sender_host") or connector_config.get("host")
+-        if host in {None, "", "auto", "*", "0.0.0.0", "::"}:
+-            return self._resolve_contact_host()
+-        return str(host)
++    def _resolve_sender_host_from_config(
++        self, connector_config: dict[str, Any], connector_type: str | None
++    ) -> str | None:
++        host = connector_config.get("sender_host")
++        if connector_type == "NixlConnector":
++            if is_auto_host(host):
++                host = connector_config.get("host")
++            automatic = is_auto_host(host)
++        else:
++            host = host or connector_config.get("host")
++            automatic = host in {None, "", "auto", "*", "0.0.0.0", "::"}
++        return self._resolve_contact_host() if automatic else str(host)
+ 
+     def _initialize_kv_sender_endpoint(self) -> None:
+         if self._kv_sender_initialized:
+@@ -373,11 +383,11 @@ class StageEngineCoreClientBase(StageClientBase):
+         if connector_config is None or connector_config.get("role") != "sender":
+             return
+ 
+-        sender_host = self._resolve_sender_host_from_config(connector_config)
++        connector_type = connector_config.get("type")
++        sender_host = self._resolve_sender_host_from_config(connector_config, connector_type)
+         if sender_host is not None:
+             self._kv_sender_host = sender_host
+ 
+-        connector_type = connector_config.get("type")
+         sender_port = connector_config.get("sender_zmq_port")
+         if connector_type in TRANSFER_ENGINE_CONNECTOR_NAMES or sender_port is None:
+             base_port = connector_config.get("zmq_port")

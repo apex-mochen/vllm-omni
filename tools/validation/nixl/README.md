@@ -24,7 +24,8 @@ pr_head=79664dfd32f6078bf66b619cd01ae27dc3febc70
 git --git-dir=sources.git fetch --depth=1 https://github.com/vllm-project/vllm-omni.git "$base"
 git --git-dir=sources.git fetch --depth=1 https://github.com/apex-mochen/vllm-omni.git "$overlay" "$pr_head"
 mkdir nixl-base nixl-overlay nixl-head
-paths=(vllm_omni/distributed/omni_connectors vllm_omni/engine/stage_init_utils.py)
+paths=(vllm_omni/distributed/omni_connectors vllm_omni/engine/stage_init_utils.py
+       vllm_omni/engine/stage_engine_core_client.py vllm_omni/data_entry_keys.py)
 git --git-dir=sources.git archive "$base" "${paths[@]}" | tar -x -C nixl-base
 git --git-dir=sources.git archive "$overlay" "${paths[@]}" | tar -x -C nixl-overlay
 git --git-dir=sources.git archive "$pr_head" "${paths[@]}" | tar -x -C nixl-head
@@ -108,6 +109,48 @@ git --git-dir=sources.git archive "$base" "${paths[@]}" \
 All three cases passed on Linux with NIXL 1.5.2 and UCX TCP. The
 receiver read exact tensor values and the legacy producer reported
 zero live registrations after each ACK.
+
+## Endpoint fallback with #8744 claim ownership
+
+The [reference patch](nixl_10412_8744_reference.patch) applies the #10412 diff
+to exact #8744 head `6619523e`. The connector's import
+conflict keeps the #8744 error handling and adds the host resolution helpers
+from #10412. The native source below is `d409da60`.
+
+```bash
+ownership=6619523e76af2ea948e0f3deeef4033426ee8548
+git --git-dir=sources.git fetch --depth=1 https://github.com/vllm-project/vllm-omni.git "$ownership"
+git --git-dir=sources.git worktree add --detach combined "$ownership"
+patch="$PWD/tools/validation/nixl/nixl_10412_8744_reference.patch"
+git -C combined apply --check "$patch"
+git -C combined apply "$patch"
+probe=tools/validation/nixl
+.venv/bin/python "$probe/nixl_native_mixed_advertisement.py" legacy combined
+NIXL_TEST_STAGE_ENDPOINTS=1 NIXL_TEST_STALE_METADATA=1 NIXL_TEST_HOST=sender-auto \
+  .venv/bin/python "$probe/nixl_native_relay.py" combined patched
+.venv/bin/python "$probe/nixl_native_claim_cleanup.py" combined --lazy-registration
+```
+
+Use the `legacy` source and native TCP setup from the legacy-advertisement replay.
+The mixed revision test exercises the older client's literal automatic address.
+The relay uses the combined branch's stage client and different addresses for
+its stage contact and connector binding. The ownership check expects zero
+native registrations before the first claim. It pauses the receiver after
+claiming a payload and checks producer cleanup, an independent transfer, and
+key reuse.
+On a slow CPU guest, set `NIXL_TEST_STARTUP_TIMEOUT_S=240` for the relay and
+ownership probes to allow additional time for child startup.
+
+With NIXL 1.5.2 and UCX TCP on Linux, the legacy producer and combined receiver
+returned exact tensor values for padded automatic, concrete, and omitted
+metadata. The separate three-process relay passed advertised, missing,
+configured, and stale endpoint cases with exact tensors. Each successful case
+reclaimed its source registrations after ACK.
+
+The native ownership check confirmed that producer cleanup kept request A's
+claimed registration live while independent request B finished. A then read
+its exact tensor and acknowledged completion. Reusing A's key returned the
+new tensor, and the producer ended with zero live registrations.
 
 ## Producer cleanup with an outstanding claim
 
