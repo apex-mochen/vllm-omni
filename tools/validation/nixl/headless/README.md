@@ -26,8 +26,8 @@ Use fresh output paths each time. Omitting `--run` writes the deploy file and la
 
 - **`manifest.json` and `environment.txt`** record the tested source, config digest, dependency versions and visible GPU.
 - **`strace-preflight.txt`** records whether the environment can trace a child process before any model loads.
-- **`stage0.log` through `stage2.log` and `stage2.connect.*`** capture registration, the producer listener, and receiver connect system calls. The runner uses the first audio request after readiness and checks calls to the second NIXL port during that request's time window.
-- **`request.json`, `http.json`, `response.json`, `audio.wav`, and `result.json`** preserve the request, wire response and completed acceptance checks. Success requires HTTP 200, a nonempty PCM WAV, and a matching Code2Wav dial to the Talker listener during the request. If audio completes without a fresh observed dial in that window, the runner retains the result and reports the endpoint evidence as incomplete.
+- **`stage0.log` through `stage2.log` and `stage2.connect.*`** capture registration, the producer listener, and the receiver's `connect`, `getsockopt`, and `close` calls. The runner uses the first audio request after readiness and records attempts to the second NIXL port during that request's time window.
+- **`request.json`, `http.json`, `response.json`, `audio.wav`, and `result.json`** preserve the request, wire response and completed acceptance checks. Success requires HTTP 200, a nonempty PCM WAV, and a confirmed Code2Wav TCP connection to the Talker listener during the request. The runner accepts a successful `connect` or a nonblocking `connect` followed by `SO_ERROR=0` on the same file descriptor in the same trace file. If audio completes without that evidence, the runner retains the result and reports the endpoint evidence as incomplete.
 
 For a request timeout, HTTP error, or invalid audio response, the runner exits
 with an error and still writes the request timing and bind/dial evidence to

@@ -29,6 +29,7 @@ MODEL_REVISION = "f75b40e3da2003cdd6e1829b1f420ca70797c34e"
 API_PORT, MASTER_PORT, FIRST_NIXL_PORT, SECOND_NIXL_PORT = 8091, 25000, 50061, 50062
 OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 ADDRESS = re.compile(r'sin_port=htons\((\d+)\), sin_addr=inet_addr\("([^"]+)"\)')
+SO_ERROR = re.compile(r"^(\d+), SOL_SOCKET, SO_ERROR, \[(\w+)\], .*\)\s+= 0$")
 
 
 def git(source, *args):
@@ -117,7 +118,14 @@ def check_gpu(model, env, output):
         )
     with (output / "strace-preflight.txt").open("w", encoding="utf-8") as log:
         subprocess.run(
-            ["strace", "-e", "trace=connect", sys.executable, "-c", "pass"],
+            [
+                "strace",
+                "-e",
+                "trace=connect,getsockopt,close",
+                sys.executable,
+                "-c",
+                "pass",
+            ],
             stdout=log,
             stderr=subprocess.STDOUT,
             check=True,
@@ -229,6 +237,51 @@ def send_audio(output, timeout):
     return info
 
 
+def connect_attempts(trace, started, finished):
+    pending = {}
+    attempts = []
+    with trace.open(encoding="utf-8", errors="replace") as log:
+        for line in log:
+            parts = line.split(maxsplit=1)
+            if len(parts) != 2:
+                continue
+            try:
+                timestamp = float(parts[0])
+            except ValueError:
+                continue
+            if not started <= timestamp <= finished:
+                continue
+            call = parts[1].strip()
+            name, _, details = call.partition("(")
+            if name == "getsockopt":
+                match = SO_ERROR.match(details)
+                if match and (attempt := pending.pop(match[1], None)) is not None:
+                    attempt["connected"] = match[2] == "0"
+                    attempt["completion_timestamp"] = timestamp
+                continue
+            if name not in {"connect", "close"}:
+                continue
+            fd = details.split(",", 1)[0].split(")", 1)[0]
+            pending.pop(fd, None)
+            if name == "close":
+                continue
+            match = ADDRESS.search(details)
+            if not match or int(match[1]) != SECOND_NIXL_PORT:
+                continue
+            status = details.rpartition(" = ")[2]
+            attempt = {
+                "host": match[2],
+                "port": int(match[1]),
+                "timestamp": timestamp,
+                "trace": trace.name,
+                "connected": status == "0",
+            }
+            if status.startswith("-1 EINPROGRESS"):
+                pending[fd] = attempt
+            attempts.append(attempt)
+    return attempts
+
+
 def handshake(output, started, finished):
     middle = (output / "stage1.log").read_text(encoding="utf-8", errors="replace")
     hosts = sorted(
@@ -238,29 +291,18 @@ def handshake(output, started, finished):
             )
         )
     )
-    in_window = []
-    for trace in output.glob("stage2.connect.*"):
-        for line in trace.read_text(encoding="utf-8", errors="replace").splitlines():
-            if "connect(" not in line:
-                continue
-            match = ADDRESS.search(line)
-            if not match or int(match[1]) != SECOND_NIXL_PORT:
-                continue
-            timestamp = float(line.split(maxsplit=1)[0])
-            if started <= timestamp <= finished:
-                in_window.append(
-                    {
-                        "host": match[2],
-                        "port": int(match[1]),
-                        "timestamp": timestamp,
-                        "trace": trace.name,
-                    }
-                )
+    in_window = [
+        attempt
+        for trace in output.glob("stage2.connect.*")
+        for attempt in connect_attempts(trace, started, finished)
+    ]
     return {
         "middle_bind_hosts": hosts,
         "receiver_connections_during_audio": in_window,
         "address_verified": len(hosts) == 1
-        and any(entry["host"] == hosts[0] for entry in in_window),
+        and any(
+            entry["host"] == hosts[0] and entry["connected"] for entry in in_window
+        ),
     }
 
 
@@ -308,7 +350,7 @@ def run(source, output, model, commands, startup_timeout, request_timeout):
                     "-ff",
                     "-ttt",
                     "-e",
-                    "trace=connect",
+                    "trace=connect,getsockopt,close",
                     "-o",
                     str(output / "stage2.connect"),
                     *command,
@@ -336,7 +378,7 @@ def run(source, output, model, commands, startup_timeout, request_timeout):
             write_json(output / "result.json", info)
     if not info["address_verified"]:
         raise RuntimeError(
-            "Audio completed without a matching receiver connect trace in its request window"
+            "Audio completed without a successful receiver connection to the advertised listener"
         )
 
 
