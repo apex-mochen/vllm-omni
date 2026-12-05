@@ -454,6 +454,29 @@ probe=tools/validation/mooncake_native_put_bench.py
 .venv/bin/python "$probe" partial-fix partial-fix-oversize.json --oversize
 ```
 
+## Shutdown while a put is encoding
+
+This probe holds a successful `serialize_into` call after it fills the
+connector's scratch buffer. It waits for `close()` to reach the put lock,
+checks that the pool and scratch are still live, then releases the encoder.
+The sender must reclaim its pending publication and scratch on close. A new
+sender binds the same control port. A separate receiver checks that the old
+key is absent, then verifies exact tensor values after the new sender reuses
+the key and checks that both pools are fully reclaimed.
+
+Use the native TCP environment and `partial-fix` source archive above.
+
+```bash
+.venv/bin/python tools/validation/mooncake_native_encode_close.py partial-fix
+```
+
+On `0289a209` with native Mooncake 0.3.14 over TCP, shutdown waited for
+the encoder, released the scratch and all pending allocations, and rejected
+a subsequent put on the closed connector. The replacement sender bound
+the same control port. The receiver found no old publication, then received
+the exact replacement tensor under the same key. Both pools were fully
+reclaimed. The test exercised registered CPU pools in a Linux VM.
+
 ## Integration with #9962 deadline receive
 
 The connector blob at upstream `10554d6285e270ada19e17712db25cb0d8ac6fd8`
