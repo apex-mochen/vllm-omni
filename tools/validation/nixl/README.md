@@ -152,3 +152,29 @@ replay.
 Both PP coordinates resolved to TCP port 54405 in the recorded run. The first
 listener bound successfully and the second returned `EADDRINUSE`. The
 distinct-TP control bound port 54421 on the same interface.
+
+## Post-bind NIXL endpoint handoff
+
+In the same environment and with `nixl-port-main` above, run:
+
+```bash
+.venv/bin/python tools/validation/nixl/nixl_native_dynamic_endpoints.py nixl-port-main
+```
+
+The probe holds the preferred port open, then starts two producer processes
+with the NIXL connector's existing direct `zmq_port=0` option. It reads the
+assigned ports using `get_connection_info()` and supplies each to the
+receiver. The producers publish different tensors with the same logical key.
+The receiver uses request metadata for one producer and `update_sender_info()`
+for the other. It checks both tensors, confirms that the first READ leaves the
+other producer's claim state untouched, and verifies that both producers
+reclaim their registered buffers after acknowledgements.
+
+The stage worker's scalar port resolver rejects zero for stage 0, TP rank 0.
+The replay initializes the receiver through that resolver and sets a 2-second
+metadata query timeout for the VM. It then supplies the resolved endpoints to
+the receiver. Runtime registration of endpoint lists and full model execution
+are outside its scope.
+
+In the recorded run, port 34829 stayed occupied. The producers bound 38691 and
+41563, delivered both exact tensors, and ended with zero registrations.
