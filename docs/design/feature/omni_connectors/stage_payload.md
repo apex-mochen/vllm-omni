@@ -16,7 +16,7 @@ flowchart TB
     Consumer --> Adapter
     Adapter --> Runtime[Shared OmniConnector runtime]
     Runtime --> Descriptor[Request key and endpoint resolution]
-    Runtime --> Fanout[TP then SP or HSDP shard then replicate fanout]
+    Runtime --> Fanout[TP then SP then CFG or HSDP shard then replicate fanout]
     Runtime --> Manager[OmniKVTransferManager owns lazy connector]
     Manager --> SHM[SharedMemoryConnector]
     Manager --> NIXL[NixlConnector]
@@ -267,7 +267,7 @@ Repeated manager close is safe, including for an unused manager.
 
 | Test module | Main invariants |
 | --- | --- |
-| `tests/diffusion/test_diffusion_stage_payload.py` | Warmup bypass, strict missing-payload errors, valid inline fallback, source-stage endpoints, TP/SP fanout, standalone HSDP election and SHM fanout, handle publication. |
+| `tests/diffusion/test_diffusion_stage_payload.py` | Warmup bypass, strict missing-payload errors, valid inline fallback, source-stage endpoints, TP/SP/CFG fanout, standalone HSDP election and SHM fanout, handle publication. |
 | `tests/diffusion/test_diffusion_model_runner.py` | New-request receive and final-only stepwise publication with cached external identity. |
 | `tests/distributed/omni_connectors/test_nixl_connector.py` | Lost replies, same-claim recovery, deadlines, generation isolation, active DMA retention, deferred close and ACKs. |
 | `tests/distributed/omni_connectors/test_shm_connector.py` | Key and metadata reads, lock contention, expired deadline, cleanup. |
