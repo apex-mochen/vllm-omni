@@ -106,8 +106,8 @@ git --git-dir=sources.git archive "$base" "${paths[@]}" \
 ```
 
 All three cases passed on Linux with NIXL 1.5.2 and UCX TCP. The
-legacy producer completed each READ with exact tensor values and
-reported zero live registrations after the receiver sent the ACK.
+receiver read exact tensor values and the legacy producer reported
+zero live registrations after each ACK.
 
 ## Producer cleanup with an outstanding claim
 
