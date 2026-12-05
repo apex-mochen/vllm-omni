@@ -8,7 +8,9 @@ from datetime import timedelta
 from functools import partial
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event
 from types import MethodType, SimpleNamespace
+from unittest.mock import patch
 
 import torch
 from diffusion_cfg_port_collision import definition, load, rank_and_port
@@ -125,7 +127,16 @@ def denoise(source, rank, rendezvous, port, pipe):
             assert set(output.custom_output) == {HANDLE}
             pipe.send((elected, output.custom_output[HANDLE]))
             if connector is not None:
-                assert result(pipe, timeout=120) == "read"
+                action = result(pipe, timeout=120)
+                if action == "retained":
+                    key = output.custom_output[HANDLE]["key"]
+                    connector.cleanup(key)
+                    with connector._state_lock:
+                        assert len(connector._pending[key].claims) == 1
+                        assert connector._registered_descs
+                    pipe.send("source retained")
+                    action = result(pipe, timeout=90)
+                assert action == "read"
                 assert not connector._pending and not connector._registered_descs
                 pipe.send("reclaimed")
         finally:
@@ -136,7 +147,46 @@ def denoise(source, rank, rendezvous, port, pipe):
         pipe.close()
 
 
-def replay(source, directory, receive_timeout):
+def verify_timeout(connector, decoder, request, sender):
+    allow_completion = Event()
+    check_xfer_state = connector._agent.check_xfer_state
+
+    def hold_completion(handle):
+        if not allow_completion.is_set():
+            return "PROC"
+        return check_xfer_state(handle)
+
+    with patch.object(connector._agent, "check_xfer_state", hold_completion):
+        try:
+            try:
+                decoder._maybe_recv_stage_payload(request)
+            except RuntimeError as error:
+                assert "missing keys: ['latents']" in str(error), error
+            else:
+                raise AssertionError(
+                    "Decoder returned a payload before READ completion"
+                )
+            with connector._state_lock:
+                (transfer,) = connector._deferred_transfers
+                assert transfer.handles and transfer.registrations and transfer.tensors
+            sender.send("retained")
+            assert result(sender) == "source retained"
+            connector.close()
+            assert connector._closing and not connector._closed
+            assert connector._close_thread is not None
+            print(
+                "WAN_CFG_NIXL_TIMEOUT_RETAINED local registration and source claim",
+                flush=True,
+            )
+        finally:
+            allow_completion.set()
+        connector._close_thread.join(60)
+        assert not connector._close_thread.is_alive()
+        assert connector._closed and connector._zmq_ctx is None
+        assert not connector._deferred_transfers and not connector._abandoned_queries
+
+
+def replay(source, directory, receive_timeout, check_timeout_cleanup):
     port, _ = available_ports()
     ctx = multiprocessing.get_context("fork")
     pipes, workers = [], []
@@ -178,19 +228,28 @@ def replay(source, directory, receive_timeout):
                     decoder.recv_stage_payload, retry_seconds=receive_timeout
                 )
             request = SimpleNamespace(request_id=REQUEST, prompt={HANDLE: handle})
-            decoder._maybe_recv_stage_payload(request)
-            torch.testing.assert_close(
-                request.prompt["additional_information"]["latents"],
-                LATENTS,
-                rtol=0,
-                atol=0,
-            )
+            if check_timeout_cleanup:
+                verify_timeout(connector, decoder, request, pipes[0])
+            else:
+                decoder._maybe_recv_stage_payload(request)
+                torch.testing.assert_close(
+                    request.prompt["additional_information"]["latents"],
+                    LATENTS,
+                    rtol=0,
+                    atol=0,
+                )
             pipes[0].send("read")
             assert result(pipes[0]) == "reclaimed"
-        print(
-            "WAN_CFG_NIXL_PASS one sender, identical handles, exact BF16 latents and ACK reclaimed",
-            flush=True,
-        )
+        if check_timeout_cleanup:
+            print(
+                "WAN_CFG_NIXL_TIMEOUT_DRAINED receiver closed and late ACK reclaimed source",
+                flush=True,
+            )
+        else:
+            print(
+                "WAN_CFG_NIXL_PASS one sender, identical handles, exact BF16 latents and ACK reclaimed",
+                flush=True,
+            )
     finally:
         for pipe in pipes:
             pipe.close()
@@ -210,6 +269,12 @@ if __name__ == "__main__":
         type=float,
         help="Override the adapter's receive budget in a slow VM.",
     )
+    parser.add_argument("--check-timeout-cleanup", action="store_true")
     args = parser.parse_args()
     with TemporaryDirectory(prefix="wan-cfg-") as directory:
-        replay(args.source.resolve(), Path(directory), args.receive_timeout)
+        replay(
+            args.source.resolve(),
+            Path(directory),
+            args.receive_timeout,
+            args.check_timeout_cleanup,
+        )

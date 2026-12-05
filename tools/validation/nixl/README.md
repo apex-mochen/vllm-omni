@@ -335,6 +335,27 @@ the decoder received exact BF16 values over NIXL 1.5.2 and UCX TCP, and the
 sender had zero pending entries and registrations after ACK. This replay
 does not establish whether the production deadline is sufficient on GPUs.
 
+To check cleanup after a timed-out receive, hold the connector's observation
+of native READ completion until the test releases a gate. The NIXL agent
+still starts the READ. The fixture checks that destination registrations and
+the source claim survive the receive timeout, that producer cleanup keeps
+the claimed source live, and that receiver shutdown waits for late completion.
+Releasing the gate restores native completion polling so the close worker
+can drain its transfer and send the final ACK.
+
+```bash
+GLOO_SOCKET_IFNAME=lo .venv/bin/python tools/validation/nixl/nixl_native_wan_cfg_handoff.py \
+  cfg-main --receive-timeout 5 --check-timeout-cleanup
+```
+
+On main `ec4b3cb5`, the decoder reported missing `latents` at the forced
+timeout. The destination transfer and registrations stayed live, and producer
+cleanup left one claim with its source registration intact. Receiver `close()`
+deferred teardown. Once native completion polling resumed, the close worker
+drained the receiver and sent the late ACK. The sender ended with no pending
+entries or registrations. The fixture controls observation of completion;
+this result is a buffer-lifecycle check, independent of production latency.
+
 ## Post-bind NIXL endpoint handoff
 
 In the same environment and with `nixl-port-main` above, run:
