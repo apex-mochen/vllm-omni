@@ -152,6 +152,36 @@ claimed registration live while independent request B finished. A then read
 its exact tensor and acknowledged completion. Reusing A's key returned the
 new tensor, and the producer ended with zero live registrations.
 
+### Lost completion reply during key reuse
+
+This probe drops the first completion reply after the real producer handler
+has reclaimed the source allocation. It verifies the first tensor, publishes
+a new generation under the same key, and pauses its READ after the receiver
+claims it. The first receiver then retries the old completion. The probe
+checks that the retry carries the same generation and claim, and that the new
+generation's claim and registration survive until its own READ completes.
+The fixture gives metadata queries and completion replies a two-second socket
+timeout so the emulated guest reaches the intended completion-retry case.
+
+Use `combined` from the reference patch above, and prepare the control from
+main `ec4b3cb5` with the same native TCP environment:
+
+```bash
+ack_main=ec4b3cb5021a84a44b9f28757136262b78b43d4f
+git --git-dir=sources.git fetch --depth=1 https://github.com/vllm-project/vllm-omni.git "$ack_main"
+mkdir ack-main
+git --git-dir=sources.git archive "$ack_main" vllm_omni/distributed/omni_connectors | tar -x -C ack-main
+.venv/bin/python tools/validation/nixl/nixl_native_lost_ack.py ack-main
+.venv/bin/python tools/validation/nixl/nixl_native_lost_ack.py combined
+```
+
+Both control `ec4b3cb5` and combined `d409da60` passed on native NIXL 1.5.2
+and UCX TCP. The first completion reclaimed its generation before the reply
+was dropped. The repeated completion did not retire the replacement claim.
+The replacement READ returned the exact tensor, and its completion cleared
+the sender's pending entry and registrations. This covers one lost reply
+with same-key reuse while both processes remain alive.
+
 ## Producer cleanup with an outstanding claim
 
 After preparing the source trees and environment above, run:
