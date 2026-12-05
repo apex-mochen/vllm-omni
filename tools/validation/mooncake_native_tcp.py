@@ -93,12 +93,16 @@ def payloads():
     }
 
 
-def send(source, port, pipe):
+def send(source, port, pipe, workload=None):
     module = load_connector(source)
     with pipe, closing(configure(module, "sender", port)) as connector:
         manifest = {}
-        for key, value in payloads().items():
-            ok, size, metadata = connector.put("0", "1", key, value)
+        for key, value in (workload.payloads() if workload else payloads()).items():
+            ok, size, metadata = (
+                workload.publish(connector, key, value)
+                if workload
+                else connector.put("0", "1", key, value)
+            )
             assert ok and size == metadata["data_size"], key
             manifest[key] = metadata
         fingerprints = {}
@@ -119,18 +123,21 @@ def send(source, port, pipe):
         pipe.send("sender pool fully reclaimed")
 
 
-def receive(source, port, pipe):
+def receive(source, port, pipe, workload=None):
     module = load_connector(source)
     assert pipe.poll(45), "Sender did not announce payloads"
     manifest, fingerprints = pipe.recv()
     with closing(configure(module, "receiver", port)) as connector:
-        for index, (key, expected) in enumerate(payloads().items()):
+        data = workload.payloads() if workload else payloads()
+        for index, (key, expected) in enumerate(data.items()):
             metadata = manifest[key] if index % 2 == 0 else None
             result = connector.get("0", "1", key, metadata)
             assert result is not None, key
             actual, size = result
             assert size == fingerprints[key]["size"], key
-            if key == "raw":
+            if workload:
+                workload.verify(actual, expected)
+            elif key == "raw":
                 assert isinstance(actual, module.ManagedBuffer), key
                 try:
                     assert actual.to_bytes()[:size] == expected, key
@@ -153,18 +160,18 @@ def receive(source, port, pipe):
     return fingerprints
 
 
-def main(source, result_path, receiver_source=None):
+def main(source, result_path, receiver_source=None, workload=None):
     ctx = multiprocessing.get_context("spawn")
     with socket.socket() as sock:
         sock.bind((HOST, 0))
         port = sock.getsockname()[1]
     receiver, sender = ctx.Pipe()
-    worker = ctx.Process(target=send, args=(source, port, sender))
+    worker = ctx.Process(target=send, args=(source, port, sender, workload))
     worker.start()
     sender.close()
     try:
         with receiver:
-            fingerprints = receive(receiver_source or source, port, receiver)
+            fingerprints = receive(receiver_source or source, port, receiver, workload)
     finally:
         worker.join(10)
         if worker.is_alive():

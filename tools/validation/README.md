@@ -55,6 +55,38 @@ non-CUDA 0.3.14. The two wire manifests were byte-identical with SHA-256
 Both 8 MiB pools were reclaimed. This replay uses registered CPU pages
 over native TCP.
 
+## Qwen2.5-Omni Thinker-to-Talker payload replay
+
+Use the `rollout-main` and `rollout-pr` checkouts from the rolling-upgrade replay above.
+The first argument supplies the shared upstream payload builder and send method.
+
+```bash
+git --git-dir=sources.git archive "$upstream" \
+  vllm_omni/model_executor/stage_input_processors/qwen2_5_omni.py \
+  vllm_omni/model_executor/stage_input_processors/tts_utils.py \
+  vllm_omni/distributed/omni_connectors/model_runner/omni_connector_payload_transport.py \
+  | tar -x -C rollout-main
+probe=tools/validation/mooncake_native_qwen25.py
+.venv/bin/python "$probe" rollout-main rollout-main qwen-main-pr.json --receiver-source rollout-pr
+.venv/bin/python "$probe" rollout-main rollout-pr qwen-pr-main.json --receiver-source rollout-main
+diff -u qwen-main-pr.json qwen-pr-main.json
+```
+
+The probe calls upstream `thinker2talker_full_payload` with synthetic hidden
+states and token IDs, then loads upstream `_send_single_request` to call the
+connector. Each sender publishes the 384+96-row payload and then the 32+16-row
+payload before either receive starts. The receiver compares all tensor and
+metadata values and the runner checks full reclamation of both 8 MiB native
+TCP pools. The two directions compare the serialized sizes and SHA-256
+digests. This is a CPU replay of the non-raw connector path with model
+payload builders, with scheduling and model execution outside the harness.
+
+Both directions passed on Ubuntu 24.04 with PyTorch 2.6.0+cpu and native
+Mooncake non-CUDA 0.3.14. The two payloads were 6,882,536 and 688,404 bytes.
+The bidirectional wire manifests matched exactly with SHA-256
+`b78d6c6e203c3244e8be52f0c02655e5f311c5d98b8e0af278132eba14ada57f`,
+and all registered pool space was reclaimed on both sides.
+
 ## Receive pool exhaustion and retry
 
 Run from the same directory and environment:
