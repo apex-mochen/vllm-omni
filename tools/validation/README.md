@@ -26,6 +26,35 @@ export MC_FORCE_TCP=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
 diff -u base.json candidate.json
 ```
 
+## Rolling upgrade across Mooncake connector revisions
+
+Use the same native TCP environment to replay both directions between
+unmodified upstream and the exact #10024 head. Each arm sends seven
+payloads using the production connector, with alternating explicit metadata
+and key lookup. It verifies exact decoded values, the fast-path flag, and
+sender and receiver pool reclamation.
+
+```bash
+upstream=80a7d9286cf34b0973fe1fd525a0d1c0c63db23b
+pr=0289a2097edb03a6ec54f73d9dff129d57265d80
+git --git-dir=sources.git fetch --depth=1 https://github.com/vllm-project/vllm-omni.git "$upstream"
+git --git-dir=sources.git fetch --depth=1 https://github.com/apex-mochen/vllm-omni.git "$pr"
+paths=(vllm_omni/distributed/omni_connectors vllm_omni/data_entry_keys.py)
+mkdir -p rollout-main rollout-pr
+git --git-dir=sources.git archive "$upstream" "${paths[@]}" | tar -x -C rollout-main
+git --git-dir=sources.git archive "$pr" "${paths[@]}" | tar -x -C rollout-pr
+runner=tools/validation/mooncake_native_tcp.py
+.venv/bin/python "$runner" rollout-main main-pr.json --receiver-source rollout-pr
+.venv/bin/python "$runner" rollout-pr pr-main.json --receiver-source rollout-main
+diff -u main-pr.json pr-main.json
+```
+
+Both directions passed all seven transfers on Ubuntu 24.04 with Mooncake
+non-CUDA 0.3.14. The two wire manifests were byte-identical with SHA-256
+`7e54b917e928b4143e183d18dd5f6fc847a6fc98db12d7c441040c508aeb932f`.
+Both 8 MiB pools were reclaimed. This replay uses registered CPU pages
+over native TCP.
+
 ## Receive pool exhaustion and retry
 
 Run from the same directory and environment:

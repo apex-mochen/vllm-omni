@@ -1,5 +1,6 @@
 """Run the OmniConnector on native Mooncake TCP in two local processes."""
 
+import argparse
 import ctypes
 import hashlib
 import importlib
@@ -152,7 +153,7 @@ def receive(source, port, pipe):
     return fingerprints
 
 
-def main(source, result_path):
+def main(source, result_path, receiver_source=None):
     ctx = multiprocessing.get_context("spawn")
     with socket.socket() as sock:
         sock.bind((HOST, 0))
@@ -163,7 +164,7 @@ def main(source, result_path):
     sender.close()
     try:
         with receiver:
-            fingerprints = receive(source, port, receiver)
+            fingerprints = receive(receiver_source or source, port, receiver)
     finally:
         worker.join(10)
         if worker.is_alive():
@@ -176,4 +177,9 @@ def main(source, result_path):
 
 
 if __name__ == "__main__":
-    main(*sys.argv[1:])
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("source")
+    parser.add_argument("result_path")
+    parser.add_argument("--receiver-source")
+    args = parser.parse_args()
+    main(args.source, args.result_path, args.receiver_source)
