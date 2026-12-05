@@ -87,6 +87,40 @@ The bidirectional wire manifests matched exactly with SHA-256
 `b78d6c6e203c3244e8be52f0c02655e5f311c5d98b8e0af278132eba14ada57f`,
 and all registered pool space was reclaimed on both sides.
 
+## Three-process Mooncake middle stage for #9479
+
+Use the same native TCP environment and `rollout-main` from the rolling-upgrade
+replay. Prepare the exact [#9479 head](https://github.com/vllm-project/vllm-omni/pull/9479)
+and run the baseline and candidate with ports 26500 and 26601 available.
+
+```bash
+reviewed=a3dfbeda2c2dbbc6d8300022e745ccab6a50f8ad
+git --git-dir=sources.git fetch --depth=1 https://github.com/vllm-project/vllm-omni.git "$reviewed"
+mkdir -p middle-pr
+git --git-dir=sources.git archive "$upstream" vllm_omni/engine/stage_init_utils.py | tar -x -C rollout-main
+git --git-dir=sources.git archive "$reviewed" \
+  vllm_omni/distributed/omni_connectors vllm_omni/engine/stage_init_utils.py vllm_omni/data_entry_keys.py \
+  | tar -x -C middle-pr
+probe=tools/validation/mooncake_native_middle.py
+.venv/bin/python "$probe" rollout-main --baseline
+.venv/bin/python "$probe" middle-pr
+```
+
+The replay resolves two TCP edges through each revision's
+`get_stage_connector_spec` and `resolve_connector_spec`, then starts one native
+engine per stage. The middle uses the same connector instance to receive,
+transform, and publish each payload. Each edge exercises explicit transfer
+metadata and configured endpoint lookup. The probe checks both resolved
+endpoints, exact tensor contents at the middle and sink, and all three 8 MiB
+pools. It exercises the connector path independently of scheduler and model
+execution, using registered CPU memory.
+
+On Ubuntu 24.04 with Mooncake non-CUDA 0.3.14, the middle stage on
+`80a7d928` rejected its outgoing `put()`. On exact head `a3dfbeda`, the
+source and middle input agreed on port 26500, and the middle output and
+sink agreed on port 26601. Both keys passed on both edges, and all three
+8 MiB pools were fully reclaimed.
+
 ## Receive pool exhaustion and retry
 
 Run from the same directory and environment:
