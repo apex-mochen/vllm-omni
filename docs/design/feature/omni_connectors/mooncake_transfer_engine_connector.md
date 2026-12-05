@@ -429,7 +429,9 @@ stage uses one connector for both directions. Its incoming edge supplies
 `host` and `zmq_port`. Stage initialization carries the outgoing edge in an
 internal `outgoing` field, enabling both `get()` and `put()` on that connector.
 The final receive-only stage continues to use `get()` without a listener.
-Both edges of a Mooncake middle stage must use `MooncakeTransferEngineConnector`.
+Both edges of a Mooncake middle stage must use `MooncakeTransferEngineConnector`
+and the same transport protocol because the middle stage runs one TransferEngine.
+An omitted `protocol` uses the connector default, `rdma`.
 Each edge's endpoint retains its own stage, TP-rank and replica port offsets.
 
 On the legacy async-chunk path, the scheduler's transfer adapter owns the

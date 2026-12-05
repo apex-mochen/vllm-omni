@@ -2096,7 +2096,17 @@ def get_stage_connector_spec(
                             f"A {connector_name} middle stage requires {connector_name} on its outgoing edge"
                         )
                     extra = dict(connector_spec.get("extra", {}))
-                    extra["outgoing"] = {**(outgoing.extra or {}), "from_stage": int(source), "to_stage": int(target)}
+                    outgoing_extra = outgoing.extra or {}
+                    if connector_name == "MooncakeTransferEngineConnector":
+                        # Match the default used by the single TransferEngine.
+                        incoming_protocol = extra.get("protocol", "rdma")
+                        outgoing_protocol = outgoing_extra.get("protocol", "rdma")
+                        if incoming_protocol != outgoing_protocol:
+                            raise ValueError(
+                                f"Mooncake middle stage {stage_id} requires matching transfer protocols "
+                                f"on both edges (incoming={incoming_protocol!r}, outgoing={outgoing_protocol!r})"
+                            )
+                    extra["outgoing"] = {**outgoing_extra, "from_stage": int(source), "to_stage": int(target)}
                     connector_spec["extra"] = extra
                     break
         if connector_spec.get("name") not in TRANSFER_ENGINE_CONNECTOR_NAMES:

@@ -22,16 +22,20 @@ from vllm_omni.engine.stage_init_utils import get_stage_connector_spec
 pytestmark = [pytest.mark.cpu, pytest.mark.core_model]
 
 
-def _transfer_config(first_port, second_port):
-    return OmniTransferConfig(
+def _transfer_config(first_port, second_port, protocols=("tcp", "tcp")):
+    config = OmniTransferConfig(
         connectors={
             (str(stage), str(stage + 1)): ConnectorSpec(
                 name="MooncakeTransferEngineConnector",
-                extra={"host": "127.0.0.1", "zmq_port": port, "memory_pool_size": 65536, "protocol": "tcp"},
+                extra={"host": "127.0.0.1", "zmq_port": port, "memory_pool_size": 65536},
             )
             for stage, port in enumerate((first_port, second_port))
         }
     )
+    for spec, protocol in zip(config.connectors.values(), protocols, strict=True):
+        if protocol is not None:
+            spec.extra["protocol"] = protocol
+    return config
 
 
 @pytest.mark.parametrize("async_chunk", [False, True])
@@ -113,3 +117,20 @@ def test_middle_stage_rejects_mixed_connector_types():
     config.connectors[("1", "2")] = ConnectorSpec(name="SharedMemoryConnector", extra={})
     with pytest.raises(ValueError, match="middle stage requires"):
         get_stage_connector_spec(config, 1, True)
+
+
+@pytest.mark.parametrize("protocols", [("tcp", "rdma"), ("rdma", "tcp"), ("tcp", None), (None, "tcp")])
+def test_middle_stage_rejects_mixed_protocols(protocols):
+    config = _transfer_config(12000, 14000, protocols)
+    incoming, outgoing = (protocol or "rdma" for protocol in protocols)
+    with pytest.raises(ValueError, match=f"Mooncake middle stage 1 .*incoming={incoming!r}, outgoing={outgoing!r}"):
+        get_stage_connector_spec(config, 1, True)
+
+
+@pytest.mark.parametrize("protocols", [("tcp", "tcp"), ("rdma", None), (None, "rdma"), (None, None)])
+def test_middle_stage_accepts_matching_protocols(protocols):
+    config = _transfer_config(12000, 14000, protocols)
+    spec = get_stage_connector_spec(config, 1, True)
+    incoming = spec["extra"].get("protocol", "rdma")
+    outgoing = spec["extra"]["outgoing"].get("protocol", "rdma")
+    assert incoming == outgoing == (protocols[0] or "rdma")

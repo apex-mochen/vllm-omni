@@ -217,7 +217,7 @@ def test_init_payload_connector_ownership(role, custom_func, expected):
 
 
 @pytest.mark.parametrize("worker_type", ["ar", "generation"])
-@pytest.mark.parametrize("role", ["sender", "receiver"])
+@pytest.mark.parametrize("role", ["sender", "receiver", "none"])
 @pytest.mark.parametrize(
     "async_chunk,use_v2,native_capability,runner_owns_transport",
     [(False, False, False, True), (True, False, True, False), (True, True, False, False), (True, True, True, True)],
@@ -238,6 +238,7 @@ def test_chunk_connector_has_one_transport_owner(
     ):
         host.init_omni_connectors(model_config)
     try:
+        runner_owns_transport = runner_owns_transport and role != "none"
         assert bool(create.call_count) is runner_owns_transport
         assert (host._recv_thread is not None) is runner_owns_transport
         assert (host._save_thread is not None) is runner_owns_transport
