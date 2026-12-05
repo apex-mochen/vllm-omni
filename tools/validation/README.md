@@ -468,12 +468,39 @@ the exact #9962 head. It keeps #9962's active-put accounting and its copy of
 caller-owned `ManagedBuffer` inputs. It adds the reusable serialization buffer
 to the copy path and clears it under the existing state lock, after active
 operations have drained. The resolved production file passed `git apply --check`,
-Python compilation, and Ruff. Runtime validation of the combined revision
-remains pending.
+Python compilation, and Ruff.
 
-When integrating the PR tests, initialize the new lifecycle state in #10024's
-constructor-free fixture. Its close-before-put case should reflect #9962's
-state-lock rejection result `(False, 0, None)`.
+Run the late-ACK control on `review` from the #9962 shutdown comparison and
+the combined production commit from the integration branch:
+
+```bash
+integrated=ff737dd0d8b0d6f32fef2cbf8b9de8b859f1f27b
+git --git-dir=sources.git fetch --depth=1 https://github.com/apex-mochen/vllm-omni.git "$integrated"
+mkdir -p deadline-encode
+git --git-dir=sources.git archive "$integrated" \
+  vllm_omni/distributed/omni_connectors vllm_omni/data_entry_keys.py | tar -x -C deadline-encode
+probe=tools/validation/mooncake_native_active_ownership.py
+unset MC_TCP_PROTO
+export OMNI_TEST_NATIVE_TCP_PROTO_VERSION=2
+.venv/bin/python "$probe" review --deadline-aware --late-ack
+.venv/bin/python "$probe" deadline-encode --deadline-aware --late-ack --verify-encode-buffer
+.venv/bin/python "$probe" deadline-encode --deadline-aware --verify-encode-buffer
+```
+
+All three native TCP replays passed on Ubuntu 24.04 with Mooncake
+non-CUDA 0.3.14. The late-ACK runs left the destination allocated when the
+three-second receive deadline expired. The blocked second receive incremented
+the capacity counter, and the first write's eventual ACK freed the slot.
+The second publication transferred exactly, with both pools fully reclaimed.
+The combined connector reused the encoding buffer for the second publication
+while preserving the first publication's registered bytes. Its ordinary
+completion replay delivered both tensors exactly.
+
+The [integration branch](https://github.com/apex-mochen/vllm-omni/tree/review/mooncake-10024-9962-integration)
+also includes #10024's constructor-free regression fixture adjusted for
+#9962's lifecycle state, capability metadata, and close-before-put rejection
+`(False, 0, None)`. An isolated CPU invocation of that fixture passed with
+an SDK stub, including the rejected encodes and legacy bytes-like inputs.
 
 ## MRv2 snapshot admission pressure
 

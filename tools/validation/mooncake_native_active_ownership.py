@@ -45,7 +45,7 @@ def publish(connector, key, value):
     return metadata
 
 
-def sender(source, port, pipe):
+def sender(source, port, pipe, verify_encode_buffer):
     module = load_connector(source)
     with (
         pipe,
@@ -57,6 +57,9 @@ def sender(source, port, pipe):
         connector.engine = engine
         assert receive(pipe) == "receiver ready"
         first = publish(connector, "first", 10)
+        if verify_encode_buffer:
+            scratch = connector._encode_buffer
+            assert len(scratch) >= first["data_size"]
         key = connector._make_key("first", "0", "1")
         with connector._local_buffers_lock:
             original = connector._local_buffers[key]
@@ -87,7 +90,17 @@ def sender(source, port, pipe):
                 "PENDING_WRITE_PINNED: eligible TTL sweep preserved the exact source allocation",
                 flush=True,
             )
-            pipe.send(publish(connector, "second", 20))
+            if verify_encode_buffer:
+                first_wire = original[2].to_bytes()
+            second = publish(connector, "second", 20)
+            if verify_encode_buffer:
+                assert connector._encode_buffer is scratch
+                assert original[2].to_bytes() == first_wire
+                print(
+                    "ENCODE_REUSE_PRESERVED: scratch reused with first pool copy intact",
+                    flush=True,
+                )
+            pipe.send(second)
             assert receive(pipe) == "release sender"
         finally:
             engine.release.set()
@@ -97,10 +110,10 @@ def sender(source, port, pipe):
         pipe.send("sender reclaimed")
 
 
-def get(connector, key, metadata, deadline_aware):
+def get(connector, key, metadata, deadline_aware, seconds=25):
     if deadline_aware:
         return connector.get_with_deadline(
-            "0", "1", key, metadata, deadline=time.monotonic() + 25
+            "0", "1", key, metadata, deadline=time.monotonic() + seconds
         )
     return connector.get("0", "1", key, metadata)
 
@@ -114,13 +127,26 @@ def verify(result, expected, metadata):
     )
 
 
-def run(source, deadline_aware):
+def wait_for_ack(connector):
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        with connector._state_lock:
+            if not connector._pending_receives:
+                assert connector.allocator.free_blocks == [(0, POOL_SIZE)]
+                return
+        time.sleep(0.005)
+    raise AssertionError("Late ACK did not reclaim the destination")
+
+
+def run(source, deadline_aware, late_ack, verify_encode_buffer):
     ctx = multiprocessing.get_context("spawn")
     with socket.socket() as listener:
         listener.bind((HOST, 0))
         port = listener.getsockname()[1]
     parent, child = ctx.Pipe()
-    worker = ctx.Process(target=sender, args=(source, port, child))
+    worker = ctx.Process(
+        target=sender, args=(source, port, child, verify_encode_buffer)
+    )
     worker.start()
     child.close()
     try:
@@ -134,10 +160,24 @@ def run(source, deadline_aware):
             parent.send("receiver ready")
             first = receive(parent)
             with ThreadPoolExecutor(max_workers=1) as executor:
-                future = executor.submit(get, connector, "first", first, deadline_aware)
+                first_budget = 3 if late_ack else 25
+                future = executor.submit(
+                    get, connector, "first", first, deadline_aware, first_budget
+                )
                 try:
                     second = receive(parent)
-                    assert not future.done()
+                    if late_ack:
+                        assert future.result(timeout=8) is None
+                        key = connector._make_key("first", "0", "1")
+                        with connector._state_lock:
+                            assert key in connector._pending_receives
+                            assert connector.allocator.free_blocks != [(0, POOL_SIZE)]
+                        print(
+                            "TIMED_OUT_DESTINATION_PINNED: late ACK is still pending",
+                            flush=True,
+                        )
+                    else:
+                        assert not future.done()
                     if deadline_aware:
                         free_before = connector.allocator.free_blocks.copy()
                         count_before = connector.health()["receive_capacity_rejections"]
@@ -153,7 +193,11 @@ def run(source, deadline_aware):
                         )
                 finally:
                     parent.send("release sender")
-                verify(future.result(timeout=20), 10, first)
+                if late_ack:
+                    wait_for_ack(connector)
+                    print("LATE_ACK_RECLAIMED: destination pool restored", flush=True)
+                else:
+                    verify(future.result(timeout=20), 10, first)
             verify(get(connector, "second", second, deadline_aware), 20, second)
             assert connector.allocator.free_blocks == [(0, POOL_SIZE)]
             parent.send("both transfers verified")
@@ -165,7 +209,9 @@ def run(source, deadline_aware):
             worker.join(5)
     assert worker.exitcode == 0
     print(
-        "ACTIVE_OWNERSHIP_PASSED: two exact payloads and fully reclaimed pools",
+        "ACTIVE_OWNERSHIP_PASSED: recovery payload verified and both pools reclaimed"
+        if late_ack
+        else "ACTIVE_OWNERSHIP_PASSED: two exact payloads and fully reclaimed pools",
         flush=True,
     )
 
@@ -174,5 +220,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source")
     parser.add_argument("--deadline-aware", action="store_true")
+    parser.add_argument("--late-ack", action="store_true")
+    parser.add_argument("--verify-encode-buffer", action="store_true")
     args = parser.parse_args()
-    run(args.source, args.deadline_aware)
+    if args.late_ack and not args.deadline_aware:
+        parser.error("--late-ack requires --deadline-aware")
+    run(args.source, args.deadline_aware, args.late_ack, args.verify_encode_buffer)
