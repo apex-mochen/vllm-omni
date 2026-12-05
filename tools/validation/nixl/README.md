@@ -211,6 +211,46 @@ The receiver closes that socket and uses a new socket to read the next tensor
 at the same endpoint. The probe uses real ZeroMQ TCP sockets and native NIXL
 CPU transfers and checks the returned tensor values and sender reclamation.
 
+## MiniMax H3 conditioning across serializer revisions
+
+Use the Linux native TCP environment above. The control includes #10412's
+endpoint change over upstream `ec4b3cb5`. The other peer has the same
+connector with the two production serializer files from #10023. Both peers
+use the MiniMax H3 conditioning contract from upstream.
+
+```bash
+h3_main=ec4b3cb5021a84a44b9f28757136262b78b43d4f
+address_base=5dd51173a66893a415bfe8c22c389967420f8fd8
+address_head=2f45ebf1dfbd140ec31556c0980db52519e721f4
+codec_head=faaee98ae8c3afb891436c8ddf2bce1943df66fa
+git --git-dir=sources.git fetch --depth=1 https://github.com/vllm-project/vllm-omni.git "$h3_main" "$address_base"
+git --git-dir=sources.git fetch --depth=1 https://github.com/apex-mochen/vllm-omni.git "$address_head" "$codec_head"
+paths=(vllm_omni/distributed/omni_connectors vllm_omni/model_executor/models/minimax_h3/conditioning.py)
+mkdir h3-control h3-registry
+git --git-dir=sources.git archive "$h3_main" "${paths[@]}" | tar -x -C h3-control
+git --git-dir=sources.git diff "$address_base" "$address_head" -- vllm_omni/distributed/omni_connectors > h3-address.patch
+(cd h3-control && git apply ../h3-address.patch)
+cp -a h3-control/. h3-registry/
+codec_path=vllm_omni/distributed/omni_connectors/utils
+git --git-dir=sources.git archive "$codec_head" "$codec_path/codec_registry.py" "$codec_path/serialization.py" | tar -x -C h3-registry
+.venv/bin/python tools/validation/nixl/nixl_native_h3_conditioning.py h3-control h3-registry
+```
+
+The input contains deterministic BF16 text states, role IDs, a layout tensor,
+and either two empty media slots or FP32 visual and audio condition tensors.
+The receiver uses its configured fallback and the production conditioning
+parser. The probe checks exact tensors, retains empty shapes without creating
+zero-length DMA descriptors, compares the serialized header hashes and byte
+counts, and checks that the source has no registrations after ACK.
+This is a connector replay with synthetic conditioning tensors.
+
+All four transfers passed with NIXL 1.5.2 over UCX TCP. The text-only and
+reference cases transferred 31,096 and 31,768 bytes respectively in each
+direction. The peers produced the same serialized header hash. In each case,
+the production parser restored the conditioning and ACK reclaimed all source
+registrations. The built-in tensor path covered this workload without a
+model-specific codec registration.
+
 ## Scalar port ownership across worker coordinates
 
 This Linux probe uses the upstream resolver and native NIXL/ZeroMQ
