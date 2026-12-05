@@ -285,3 +285,32 @@ remains pending.
 When integrating the PR tests, initialize the new lifecycle state in #10024's
 constructor-free fixture. Its close-before-put case should reflect #9962's
 state-lock rejection result `(False, 0, None)`.
+
+## MRv2 snapshot admission pressure
+
+This replay runs the merge base of [#10409](https://github.com/vllm-project/vllm-omni/pull/10409),
+including the upstream chunk cohort, output worker, queue, and delivery
+tickets. It injects a test admission limit at the point where the PR adds
+connector snapshot preparation. The fixture holds the first 2,176-byte payload
+until the worker tries the second. It uses only Python's standard library.
+
+```bash
+main=0ac1fd4f379a3d35cb17a45893466660ee8ad54c
+git --git-dir=sources.git fetch --depth=1 https://github.com/vllm-project/vllm-omni.git "$main"
+mkdir mrv2-base
+git --git-dir=sources.git archive "$main" \
+    vllm_omni/worker_v2/omni_data_plane.py vllm_omni/worker_v2/delivery.py \
+    vllm_omni/distributed/omni_connectors/model_runner/omni_connector_payload_transport.py |
+    tar -x -C mrv2-base
+python tools/validation/mrv2_snapshot_pressure_check.py mrv2-base
+```
+
+An 8,192-byte budget delivers both payloads and the later batch. With 4,096
+bytes, the second preparation raises before it enters the send queue. The
+worker quarantines delivery and rejects a later batch after the first
+allocation is released and the available capacity is fully restored.
+
+The tested merge base and PR head `b5c340fd` have the same cohort and
+output-error handling methods. The fixture supplies the admission exception
+and completion events locally. Mooncake native transport, GPU execution, and
+the PR branch itself are outside this replay.
