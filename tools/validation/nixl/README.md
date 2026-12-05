@@ -70,6 +70,24 @@ for host in padded-auto sender-auto; do
 done
 ```
 
+## Legacy automatic host in request metadata
+
+The original stage client could forward a whitespace-padded automatic host.
+The current sink recognizes that placeholder and uses its configured endpoint.
+Concrete request metadata still takes precedence.
+
+```bash
+metadata_head=2f45ebf1dfbd140ec31556c0980db52519e721f4
+git --git-dir=sources.git fetch --depth=1 https://github.com/apex-mochen/vllm-omni.git "$metadata_head"
+mkdir nixl-legacy-metadata
+git --git-dir=sources.git archive "$metadata_head" "${paths[@]}" \
+  vllm_omni/engine/stage_engine_core_client.py | tar -x -C nixl-legacy-metadata
+for host in padded-auto sender-auto; do
+  NIXL_TEST_STARTUP_TIMEOUT_S=210 NIXL_TEST_STAGE_ENDPOINTS=1 NIXL_TEST_STALE_METADATA=1 NIXL_TEST_HOST="$host" \
+    .venv/bin/python "$runner" nixl-legacy-metadata patched
+done
+```
+
 ## Producer cleanup with an outstanding claim
 
 After preparing the source trees and environment above, run:

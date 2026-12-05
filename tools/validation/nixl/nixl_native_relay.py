@@ -236,8 +236,8 @@ def available_ports():
         return first.getsockname()[1], second.getsockname()[1]
 
 
-def result(pipe):
-    assert pipe.poll(90), "Stage did not reply"
+def result(pipe, timeout=90):
+    assert pipe.poll(timeout), "Stage did not reply"
     return pipe.recv()
 
 
@@ -260,7 +260,8 @@ def main(source, expect_missing):
             child.close()
             pipes.append(parent)
             processes.append(process)
-        endpoints = [result(pipe) for pipe in pipes]
+        startup_timeout = float(os.environ.get("NIXL_TEST_STARTUP_TIMEOUT_S", "90"))
+        endpoints = [result(pipe, timeout=startup_timeout) for pipe in pipes]
         assert [entry["zmq_port"] for entry in endpoints[:2]] == list(ports), endpoints
         assert endpoints[0]["host"] == endpoints[1]["host"], endpoints
         if expect_missing:
@@ -281,7 +282,10 @@ def main(source, expect_missing):
         ]
         if os.environ.get("NIXL_TEST_STAGE_ENDPOINTS") == "1":
             metadata = advertised_endpoints(source, ports, endpoints)
-        for mode in ("advertised", "missing", "configured"):
+        modes = ["advertised", "missing", "configured"]
+        if os.environ.get("NIXL_TEST_STALE_METADATA") == "1":
+            modes.append("stale")
+        for mode in modes:
             key = "relay-" + mode
             assert request(pipes[0], "put", key)
             assert request(pipes[1], "get", (key, metadata[0]))
@@ -289,9 +293,10 @@ def main(source, expect_missing):
             assert request(pipes[1], "put", key)
             if mode == "configured":
                 assert request(pipes[2], "configure", endpoints[1])
-            delivered = request(
-                pipes[2], "get", (key, metadata[1] if mode == "advertised" else None)
-            )
+            sink_metadata = metadata[1] if mode == "advertised" else None
+            if mode == "stale":
+                sink_metadata = {**metadata[1], "source_host": " AUTO "}
+            delivered = request(pipes[2], "get", (key, sink_metadata))
             assert delivered == (expect_missing or mode != "missing"), (mode, delivered)
             assert request(pipes[1], "pending") == int(not delivered)
             print(
