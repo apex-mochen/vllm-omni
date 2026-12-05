@@ -35,3 +35,7 @@ with an error and still writes the request timing and bind/dial evidence to
 observation. A successful run also produces the decoded WAV and its digest.
 
 This is a natural request with stage metadata handling enabled. Record any separate request-endpoint omission experiment separately from this run.
+
+## Check the trace parser on Linux
+
+With `strace`, PyYAML, and PyZMQ installed, run `python check_zmq_trace.py` from this directory. Keep TCP port 50062 free on loopback. The probe sends a request through a real ZeroMQ REQ socket and checks the nonblocking `connect` and `SO_ERROR` seen in the I/O thread trace. It checks an ACK from the advertised address and an ACK from a different address after the advertised connection is refused. Only the first case should satisfy `address_verified`. This probe exercises the trace parser without loading NIXL or model weights.
