@@ -547,7 +547,8 @@ def test_missing_incoming_edge_is_reported_not_fetched():
 
 
 @pytest.mark.parametrize("delivered", [True, False])
-def test_payload_reaches_full_tp_sp_grid_once(monkeypatch, delivered):
+@pytest.mark.parametrize("axis", ["sp", "cfg"])
+def test_payload_reaches_full_tp_grid_once(monkeypatch, delivered, axis):
     from vllm_omni.diffusion.distributed import parallel_state
 
     connector = _FakeConnector(_conditioning() if delivered else None)
@@ -570,13 +571,13 @@ def test_payload_reaches_full_tp_sp_grid_once(monkeypatch, delivered):
                 packets[self.key, "payload"] = value
             return packets[self.key, "payload"]
 
-    for sp_rank in range(2):
+    for axis_rank in range(2):
         for tp_rank in range(2):
             runner = _make_runner(connector)
-            tp_group = GridGroup("tp", sp_rank, tp_rank)
-            sp_group = GridGroup("sp", tp_rank, sp_rank)
+            tp_group = GridGroup("tp", axis_rank, tp_rank)
+            other_group = GridGroup(axis, tp_rank, axis_rank)
             monkeypatch.setattr(runner, "_get_local_tp_group", lambda: tp_group)
-            monkeypatch.setattr(parallel_state, "get_sp_group", lambda: sp_group)
+            monkeypatch.setattr(parallel_state, f"get_{axis}_group", lambda: other_group)
             request = _make_request({"prompt": "a cat"})
 
             if delivered:
@@ -860,7 +861,8 @@ def test_send_puts_only_on_the_tp_leader(monkeypatch, rank_in_group):
 
 @pytest.mark.parametrize("tp_size", [1, 2])
 @pytest.mark.parametrize("accepted", [True, False])
-def test_send_elects_one_tp_sp_leader(monkeypatch, tp_size, accepted):
+@pytest.mark.parametrize("axis", ["sp", "cfg"])
+def test_send_elects_one_tp_grid_leader(monkeypatch, tp_size, accepted, axis):
     from vllm_omni.diffusion.distributed import parallel_state
 
     connector = _FakeConnector(put_result=(accepted, 128, {"schema_version": 1}))
@@ -878,13 +880,13 @@ def test_send_elects_one_tp_sp_leader(monkeypatch, tp_size, accepted):
                 packets[self.key] = value
             return packets[self.key]
 
-    for sp_rank in range(2):
+    for axis_rank in range(2):
         for tp_rank in range(tp_size):
             runner = _make_sender(connector)
-            tp_group = GridGroup("tp", sp_rank, tp_rank, tp_size)
-            sp_group = GridGroup("sp", tp_rank, sp_rank, 2)
+            tp_group = GridGroup("tp", axis_rank, tp_rank, tp_size)
+            other_group = GridGroup(axis, tp_rank, axis_rank, 2)
             monkeypatch.setattr(runner, "_get_local_tp_group", lambda: tp_group)
-            monkeypatch.setattr(parallel_state, "get_sp_group", lambda: sp_group)
+            monkeypatch.setattr(parallel_state, f"get_{axis}_group", lambda: other_group)
             output = _make_output(prompt_embeds=torch.zeros(2, 8))
 
             runner._maybe_send_stage_payload([_make_request({})], [output])

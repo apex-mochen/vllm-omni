@@ -40,7 +40,12 @@ class DiffusionStagePayloadMixin(OmniConnectorModelRunnerMixin):
     _STAGE_PAYLOAD_HANDLE_KEY = "_stage_payload_transfer"
 
     def _stage_payload_broadcast_groups(self) -> tuple[Any, ...]:
-        from vllm_omni.diffusion.distributed.parallel_state import get_fs_group, get_hsdp_replicate_group
+        from vllm_omni.diffusion.distributed.parallel_state import (
+            get_cfg_group,
+            get_fs_group,
+            get_hsdp_replicate_group,
+            get_sp_group,
+        )
 
         hsdp_groups = []
         for get_group in (get_fs_group, get_hsdp_replicate_group):
@@ -54,14 +59,13 @@ class DiffusionStagePayloadMixin(OmniConnectorModelRunnerMixin):
             return tuple(hsdp_groups)
 
         groups = list(super()._stage_payload_broadcast_groups())
-        try:
-            from vllm_omni.diffusion.distributed.parallel_state import get_sp_group
-
-            sp_group = get_sp_group()
-        except (AssertionError, ImportError):
-            sp_group = None
-        if sp_group is not None and getattr(sp_group, "world_size", 1) > 1:
-            groups.append(sp_group)
+        for get_group in (get_sp_group, get_cfg_group):
+            try:
+                group = get_group()
+            except AssertionError:
+                continue
+            if group is not None and getattr(group, "world_size", 1) > 1:
+                groups.append(group)
         return tuple(groups)
 
     def _maybe_recv_stage_payload(self, req: OmniDiffusionRequest) -> None:

@@ -155,10 +155,10 @@ sequenceDiagram
     R->>R: Merge and validate encoder_output
 ```
 
-Within a TP-by-SP payload grid, exactly one rank, the leader in both groups,
-accesses the connector. The shared broadcaster traverses TP and then SP in
-the same order on every rank: TP first populates the source SP row, then SP
-propagates each TP column.
+Within a TP/SP/CFG payload grid, only the rank that leads every active group
+accesses the connector. The shared broadcaster traverses TP, SP, and then CFG
+in the same order on every rank. Each broadcast extends delivery across one
+parallel dimension.
 
 When initialized HSDP groups span the stage, the adapter instead uses the
 HSDP shard and replicate dimensions. The shard broadcast populates the first
@@ -166,10 +166,10 @@ replica row; the replicate broadcast propagates every shard position to the
 other rows. Both dimensions participate in leader election. This includes
 standalone HSDP, whose TP/SP groups are singletons, as well as pure sharding
 and pure replication. The two HSDP dimensions replace, rather than overlap,
-the TP/SP fanout.
+the TP/SP/CFG fanout.
 
 The single-consumer guarantee is scoped to these configured payload groups;
-it is not a global election across arbitrary independent DP/CFG/PP groups or
+it is not a global election across arbitrary independent DP/PP groups or
 stage replicas. Followers do not initialize or query a connector. Absence is
 broadcast too, so peers do not wait for tensor broadcasts that the leader will
 never issue.
