@@ -88,6 +88,27 @@ for host in padded-auto sender-auto; do
 done
 ```
 
+### Actual legacy sender and current receiver
+
+This paired replay runs the upstream NIXL sender at `5dd51173` and the
+receiver at `2f45ebf1` in separate processes. It derives the request endpoint
+with the upstream stage client's address builder. The upstream sender binds
+its concrete host and the older client advertises the configured `" AUTO "`.
+The current receiver reads the tensor using this metadata, then repeats with
+the concrete endpoint and with metadata omitted.
+
+```bash
+mkdir -p nixl-legacy-sender
+git --git-dir=sources.git archive "$base" "${paths[@]}" \
+  vllm_omni/engine/stage_engine_core_client.py | tar -x -C nixl-legacy-sender
+.venv/bin/python tools/validation/nixl/nixl_native_mixed_advertisement.py \
+  nixl-legacy-sender nixl-legacy-metadata
+```
+
+All three cases passed on Linux with NIXL 1.5.2 and UCX TCP. The
+legacy producer completed each READ with exact tensor values and
+reported zero live registrations after the receiver sent the ACK.
+
 ## Producer cleanup with an outstanding claim
 
 After preparing the source trees and environment above, run:
