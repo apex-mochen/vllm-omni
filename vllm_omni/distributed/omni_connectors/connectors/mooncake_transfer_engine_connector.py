@@ -18,7 +18,7 @@ import zmq
 
 from ..utils.logging import get_connector_logger
 from ..utils.memory_pool import BufferAllocator, ManagedBuffer
-from ..utils.serialization import OmniSerializer
+from ..utils.serialization import OmniSerde, OmniSerializer
 from .base import OmniConnectorBase
 
 logger = get_connector_logger(__name__)
@@ -147,6 +147,8 @@ class MooncakeTransferEngineConnector(OmniConnectorBase):
         self._put_lock = threading.Lock()
         self._req_local = threading.local()
         self._worker_local = threading.local()
+        self._serde = OmniSerde()
+        self._encode_buffer = bytearray()
         self._last_ttl_check: float = _time_mod.monotonic()
         self._sender_endpoints: dict[int, tuple[str, int]] = {}
         self._in_flight_buffers: set[str] = set()
@@ -540,7 +542,7 @@ class MooncakeTransferEngineConnector(OmniConnectorBase):
                         self._schedule_close()
 
     def _put_impl(self, put_key: str, data: Any) -> tuple[bool, int, dict[str, Any] | None]:
-        """Internal put implementation, called under _put_lock."""
+        """Copy into the pool under _put_lock, which also protects the encode buffer."""
         try:
             src_addr = 0
             size = 0
@@ -562,10 +564,21 @@ class MooncakeTransferEngineConnector(OmniConnectorBase):
             # This avoids the previous recursive put() pattern and keeps
             # _local_buffers writes atomic (single write, no override needed).
             if not isinstance(data, (torch.Tensor, bytes)):
-                data = OmniSerializer.serialize(data)
+                try:
+                    size = self._serde.serialize_into(data, self._encode_buffer)
+                except Exception:
+                    # The encoder can grow the buffer before rejecting a later field.
+                    self._encode_buffer = bytearray()
+                    raise
+                if size > self.allocator.total_size:
+                    # This payload cannot fit even when the pool is empty.
+                    self._encode_buffer = bytearray()
+                    logger.error(f"Pool too small to put data size {size}")
+                    return False, 0, None
+                data = memoryview(self._encode_buffer)[:size]
                 is_fast_path = False  # Receiver must deserialize
 
-            if isinstance(data, (torch.Tensor, bytes)):
+            if isinstance(data, (torch.Tensor, bytes, memoryview)):
                 # Copy Path
                 # 1. Determine size
                 if isinstance(data, torch.Tensor):
@@ -1259,6 +1272,7 @@ class MooncakeTransferEngineConnector(OmniConnectorBase):
                 logger.warning("Mooncake close deferred while operations may still own registered memory")
                 return
             self._closed = True
+            self._encode_buffer = bytearray()
             _RETAINED_CONNECTORS.discard(self)
         self._close_resources()
 
