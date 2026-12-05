@@ -52,7 +52,7 @@ def load_connector(source):
     return module
 
 
-def configure(module, role, port):
+def configure(module, role, port, **overrides):
     config = {
         "host": HOST,
         "protocol": "tcp",
@@ -66,6 +66,7 @@ def configure(module, role, port):
     }
     if (version := os.environ.get("OMNI_TEST_NATIVE_TCP_PROTO_VERSION")) is not None:
         config["native_tcp_proto_version"] = int(version)
+    config.update(overrides)
     # CPU-only PyTorch cannot allocate CUDA-pinned memory. Keep the real
     # connector pool and native register_memory call, using pageable DRAM.
     with patch.object(torch.Tensor, "pin_memory", lambda tensor: tensor):

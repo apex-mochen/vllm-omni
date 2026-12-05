@@ -320,6 +320,39 @@ OMNI_TEST_NATIVE_TCP_PROTO_VERSION=2 .venv/bin/python tools/validation/mooncake_
 
 The comparison used Mooncake non-CUDA 0.3.14, whose [versioned SDK docs](https://github.com/kvcache-ai/Mooncake/blob/v0.3.14/docs/source/design/transfer-engine/index.md) describe the default acknowledged TCP transport. The #9962 run declares this capability on both endpoints. The shutdown check covers an idle cached socket after a completed transfer, with active transfers and RDMA outside its scope.
 
+## Active source ownership and #9962 receive backpressure
+
+Use the same native TCP environment, `rollout-main` from the rolling-upgrade
+replay, and `review` from the #9962 shutdown comparison.
+
+```bash
+probe=tools/validation/mooncake_native_active_ownership.py
+git --git-dir=sources.git archive "$review" vllm_omni/data_entry_keys.py | tar -x -C review
+unset MC_TCP_PROTO OMNI_TEST_NATIVE_TCP_PROTO_VERSION
+.venv/bin/python "$probe" rollout-main
+OMNI_TEST_NATIVE_TCP_PROTO_VERSION=2 .venv/bin/python "$probe" review --deadline-aware
+```
+
+The probe pauses the sender's worker after the connector claims the source
+publication and immediately before calling the native SDK. An observer waits
+for the normal listener TTL sweep to finish with a 2-second test TTL. The
+original holder, in-flight key, and occupied pool region must survive the
+sweep. The probe then resumes the worker and verifies the real native TCP
+transfer.
+
+The #9962 arm sets `max_inflight_receives=1`. While the first receive owns the
+slot, the second call must return `None`, increment
+`receive_capacity_rejections` once, and leave the receiver pool unchanged.
+Once the first transfer completes, the second publication must transfer
+exactly. Both 8 MiB pools must end fully reclaimed.
+
+On Ubuntu 24.04 with native Mooncake non-CUDA 0.3.14, both upstream `80a7d928`
+and #9962 head `90d3adb1` preserved the source publication across an eligible
+TTL sweep. Each revision completed two exact native TCP transfers and fully
+reclaimed both pools. At `90d3adb1`, the extra receive returned `None` with
+the sole slot occupied, incremented the rejection counter once, and left
+the receiver pool unchanged before the successful retry.
+
 ## Mixed deployment with #10023
 
 This replay puts #10024's production change on upstream `5dd51173` and
