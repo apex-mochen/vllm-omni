@@ -78,7 +78,7 @@ The current sink recognizes that placeholder and uses its configured endpoint.
 Concrete request metadata still takes precedence.
 
 ```bash
-metadata_head=2f45ebf1dfbd140ec31556c0980db52519e721f4
+metadata_head=1e4e1da672535fb266aef380dabc9374a221b76d
 git --git-dir=sources.git fetch --depth=1 https://github.com/apex-mochen/vllm-omni.git "$metadata_head"
 mkdir nixl-legacy-metadata
 git --git-dir=sources.git archive "$metadata_head" "${paths[@]}" \
