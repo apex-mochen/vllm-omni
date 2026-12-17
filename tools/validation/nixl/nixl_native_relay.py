@@ -282,9 +282,10 @@ def main(source, expect_missing):
         ]
         if os.environ.get("NIXL_TEST_STAGE_ENDPOINTS") == "1":
             metadata = advertised_endpoints(source, ports, endpoints)
-        modes = ["advertised", "missing", "configured"]
+        modes = ["advertised", "missing"]
         if os.environ.get("NIXL_TEST_STALE_METADATA") == "1":
             modes.append("stale")
+        modes.append("configured")
         for mode in modes:
             key = "relay-" + mode
             assert request(pipes[0], "put", key)
